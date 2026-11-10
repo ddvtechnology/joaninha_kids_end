@@ -13,10 +13,8 @@ export default function Login() {
     e.preventDefault();
     try {
       await signIn(email, password);
-      toast.success('Login realizado com sucesso!');
     } catch (error) {
       console.error('Login error:', error);
-      toast.error('E-mail ou senha incorretos');
     }
   };
 

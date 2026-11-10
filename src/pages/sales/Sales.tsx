@@ -41,30 +41,39 @@ export default function Sales() {
     setIsLoading(true);
     try {
       const term = (search ?? '').trim();
-      let query = supabase
-        .from('products')
-        .select('*')
-        .eq('hidden', false)
-        .order('name');
+      const pageSize = 1000;
+      let from = 0;
+      let allProducts: Product[] = [];
 
-      if (term.length > 0) {
-        const pattern = `%${escapeIlike(term)}%`;
-        query = query.or(
-          `name.ilike.${pattern},reference.ilike.${pattern},brand.ilike.${pattern},size.ilike.${pattern}`
-        );
-      } else {
-        query = query.limit(MAX_PRODUCTS_LOAD);
+      while (from < MAX_PRODUCTS_LOAD) {
+        let query = supabase
+          .from('products')
+          .select('*')
+          .eq('hidden', false)
+          .order('name');
+
+        if (term.length > 0) {
+          const pattern = `%${escapeIlike(term)}%`;
+          query = query.or(
+            `name.ilike.${pattern},reference.ilike.${pattern},brand.ilike.${pattern},size.ilike.${pattern}`
+          );
+        }
+
+        const { data, error } = await query.range(from, from + pageSize - 1);
+
+        if (error) {
+          toast.error('Erro ao carregar produtos');
+          console.error('Erro ao buscar produtos:', error);
+          return;
+        }
+
+        if (!data || data.length === 0) break;
+        allProducts = [...allProducts, ...(data as Product[])];
+        if (data.length < pageSize) break;
+        from += pageSize;
       }
 
-      const { data, error } = await query;
-
-      if (error) {
-        toast.error('Erro ao carregar produtos');
-        console.error('Erro ao buscar produtos:', error);
-        return;
-      }
-
-      setProducts(data || []);
+      setProducts(allProducts);
     } catch (err) {
       console.error('Erro inesperado ao buscar produtos:', err);
       toast.error('Erro inesperado ao carregar produtos');

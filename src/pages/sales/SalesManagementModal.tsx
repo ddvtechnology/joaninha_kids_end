@@ -101,22 +101,32 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
       setLoading(true);
       try {
         const { rangeStart, rangeEnd } = getLocalDateRange(from, to);
+        const pageSize = 1000;
+        let offset = 0;
+        let allSales: ManagedSale[] = [];
 
-        const { data, error } = await supabase
-          .from('sales')
-          .select('*, customer:customers(id, name, phone, total_points), items:sale_items(*)')
-          .gte('created_at', rangeStart.toISOString())
-          .lte('created_at', rangeEnd.toISOString())
-          .order('created_at', { ascending: true })
-          .limit(500);
+        while (true) {
+          const { data, error } = await supabase
+            .from('sales')
+            .select('*, customer:customers(id, name, phone, total_points), items:sale_items(*)')
+            .gte('created_at', rangeStart.toISOString())
+            .lte('created_at', rangeEnd.toISOString())
+            .order('created_at', { ascending: true })
+            .range(offset, offset + pageSize - 1);
 
-        if (error) {
-          toast.error(`Erro ao carregar vendas: ${error.message}`);
-          console.error(error);
-          return;
+          if (error) {
+            toast.error(`Erro ao carregar vendas: ${error.message}`);
+            console.error(error);
+            return;
+          }
+
+          if (!data || data.length === 0) break;
+          allSales = [...allSales, ...(data as ManagedSale[])];
+          if (data.length < pageSize) break;
+          offset += pageSize;
         }
 
-        const filtered = filterSalesByLocalDate((data as ManagedSale[]) || [], from, to);
+        const filtered = filterSalesByLocalDate(allSales, from, to);
         setSales(sortSalesChronologically(filtered));
       } finally {
         setLoading(false);
@@ -174,14 +184,18 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
-  const rawEditTotal = editItems.reduce((s, i) => s + i.unit_price * i.quantity, 0);
-  const editTotal = editDiscount > 0 ? rawEditTotal - (rawEditTotal * editDiscount) / 100 : rawEditTotal;
+  const computeTotalForItems = (items: EditableSaleItem[], discount: number) => {
+    const raw = items.reduce((s, i) => s + i.unit_price * i.quantity, 0);
+    return discount > 0 ? Number((raw - (raw * discount) / 100).toFixed(2)) : raw;
+  };
 
-  useEffect(() => {
-    if (view === 'edit' && !userEditedPoints.current) {
-      setEditPoints(calcPointsFromTotal(editTotal));
+  const editTotal = computeTotalForItems(editItems, editDiscount);
+
+  const syncAutoPoints = (nextItems: EditableSaleItem[], nextDiscount: number) => {
+    if (!userEditedPoints.current) {
+      setEditPoints(calcPointsFromTotal(computeTotalForItems(nextItems, nextDiscount)));
     }
-  }, [editItems, editTotal, view]);
+  };
 
   useEffect(() => {
     if (!showProductPicker) return;
@@ -267,10 +281,10 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
     setEditSeller(sale.seller ?? '');
     setEditPoints(sale.points_earned ?? 0);
     
-    // Calculate original discount percentage
+    // Calculate original discount percentage preserving decimal precision
     const rawTotal = sale.items.reduce((sum, item) => sum + item.unit_price * item.quantity, 0);
     const discountPercent = rawTotal > 0 ? ((rawTotal - sale.total_amount) / rawTotal) * 100 : 0;
-    setEditDiscount(Math.round(discountPercent));
+    setEditDiscount(Number(discountPercent.toFixed(2)));
 
     userEditedPoints.current = false;
     setProductSearch('');
@@ -319,7 +333,10 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
     }
 
     const rawTotal = editItems.reduce((s, i) => s + i.unit_price * i.quantity, 0);
-    const finalTotal = editDiscount > 0 ? rawTotal - (rawTotal * editDiscount) / 100 : rawTotal;
+    const finalTotal =
+      editDiscount > 0
+        ? Number((rawTotal - (rawTotal * editDiscount) / 100).toFixed(2))
+        : rawTotal;
 
     setProcessing(true);
     try {
@@ -347,8 +364,8 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
 
   const updateEditQty = (index: number, delta: number) => {
     const max = getMaxQtyForLine(index);
-    setEditItems((items) =>
-      items
+    setEditItems((items) => {
+      const nextItems = items
         .map((item, i) => {
           if (i !== index) return item;
           const q = item.quantity + delta;
@@ -359,16 +376,27 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
           }
           return { ...item, quantity: q };
         })
-        .filter(Boolean) as EditableSaleItem[]
-    );
+        .filter(Boolean) as EditableSaleItem[];
+      syncAutoPoints(nextItems, editDiscount);
+      return nextItems;
+    });
   };
 
   const removeEditItem = (index: number) => {
-    setEditItems((items) => items.filter((_, i) => i !== index));
+    setEditItems((items) => {
+      const nextItems = items.filter((_, i) => i !== index);
+      syncAutoPoints(nextItems, editDiscount);
+      return nextItems;
+    });
   };
 
   const addProductToEdit = (product: Product) => {
-    if (product.stock_quantity <= 0) {
+    const originalQtyInSale = selected?.items?.find(
+      (i) => i.product_id === product.id
+    )?.quantity ?? 0;
+    const effectiveStock = product.stock_quantity + originalQtyInSale;
+
+    if (effectiveStock <= 0) {
       toast.error('Produto sem estoque disponível');
       return;
     }
@@ -376,7 +404,7 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
       toast.error('Produto já está na venda');
       return;
     }
-    setEditItems([
+    const nextItems = [
       ...editItems,
       {
         product_id: product.id,
@@ -384,10 +412,11 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
         quantity: 1,
         unit_price: product.sale_price,
       },
-    ]);
+    ];
+    setEditItems(nextItems);
     setProductSearch('');
     setShowProductPicker(false);
-    userEditedPoints.current = false;
+    syncAutoPoints(nextItems, editDiscount);
   };
 
   if (!isOpen) return null;
@@ -574,21 +603,21 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
 
             <div className="border rounded-xl overflow-hidden">
               <table className="w-full text-sm">
-                <thead className="bg-gray-50">
+                <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
                   <tr>
-                    <th className="text-left p-3">Produto</th>
-                    <th className="text-center p-3">Qtd</th>
-                    <th className="text-right p-3">Unit.</th>
-                    <th className="text-right p-3">Total</th>
+                    <th className="text-left py-2 px-2.5 font-semibold">Produto</th>
+                    <th className="text-center py-2 px-1 font-semibold">Qtd</th>
+                    <th className="text-right py-2 px-2 font-semibold">Unit.</th>
+                    <th className="text-right py-2 px-2.5 font-semibold">Total</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y">
+                <tbody className="divide-y divide-gray-100">
                   {selected.items.map((item) => (
-                    <tr key={item.id}>
-                      <td className="p-3">{item.product_name}</td>
-                      <td className="p-3 text-center">{item.quantity}</td>
-                      <td className="p-3 text-right">R$ {item.unit_price.toFixed(2)}</td>
-                      <td className="p-3 text-right font-medium">
+                    <tr key={item.id} className="hover:bg-gray-50 transition-colors">
+                      <td className="py-2 px-2.5 leading-tight text-gray-900">{item.product_name}</td>
+                      <td className="py-2 px-1 text-center whitespace-nowrap text-gray-700">{item.quantity}</td>
+                      <td className="py-2 px-2 text-right whitespace-nowrap text-gray-700">R$ {item.unit_price.toFixed(2)}</td>
+                      <td className="py-2 px-2.5 text-right font-medium whitespace-nowrap text-gray-900">
                         R$ {item.total_price.toFixed(2)}
                       </td>
                     </tr>
@@ -718,8 +747,13 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
                   type="number"
                   min={0}
                   max={100}
+                  step="any"
                   value={editDiscount}
-                  onChange={(e) => setEditDiscount(Number(e.target.value))}
+                  onChange={(e) => {
+                    const nextDiscount = Number(e.target.value);
+                    setEditDiscount(nextDiscount);
+                    syncAutoPoints(editItems, nextDiscount);
+                  }}
                   className="w-full mt-1 px-3 py-2 rounded-xl border border-gray-200 text-sm focus:border-pink-500 focus:ring-1 focus:ring-pink-200"
                 />
               </div>

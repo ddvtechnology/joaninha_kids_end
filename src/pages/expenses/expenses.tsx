@@ -184,7 +184,12 @@ export default function BillsAndExpensesManager() {
   const [isLoading, setIsLoading] = useState(true);
   const [notifications, setNotifications] = useState([]);
 
-  // Carregar dados ao inicializar o componente
+  // Carregar contas a pagar já na abertura da tela para exibir alertas de vencimento
+  useEffect(() => {
+    fetchBills();
+  }, []);
+
+  // Carregar dados ao alternar entre as abas
   useEffect(() => {
     if (activeTab === 'expenses') {
       fetchExpenses();
@@ -371,6 +376,8 @@ export default function BillsAndExpensesManager() {
 
     try {
       if (isEditingExpense) {
+        const oldExpense = expenses.find((exp: any) => exp.id === currentExpenseId);
+
         const { error: updateError } = await supabase
           .from('expenses')
           .update(expenseData)
@@ -380,6 +387,28 @@ export default function BillsAndExpensesManager() {
           toast.error('Erro ao atualizar despesa');
           console.error('Erro ao atualizar despesa:', updateError);
           return;
+        }
+
+        if (oldExpense) {
+          const { data: matchedTx } = await supabase
+            .from('financial_transactions')
+            .select('id')
+            .eq('type', 'SAIDA')
+            .eq('description', oldExpense.description)
+            .eq('amount', oldExpense.amount)
+            .eq('category', oldExpense.category)
+            .limit(1);
+
+          if (matchedTx && matchedTx.length > 0) {
+            await supabase
+              .from('financial_transactions')
+              .update({
+                description: expenseData.description,
+                amount: expenseData.amount,
+                category: expenseData.category
+              })
+              .eq('id', matchedTx[0].id);
+          }
         }
 
         toast.success('Despesa atualizada com sucesso');
@@ -427,6 +456,8 @@ export default function BillsAndExpensesManager() {
     if (!confirm('Tem certeza que deseja excluir esta despesa?')) return;
 
     try {
+      const expenseToDelete = expenses.find((exp: any) => exp.id === expenseId);
+
       const { error } = await supabase
         .from('expenses')
         .delete()
@@ -436,6 +467,24 @@ export default function BillsAndExpensesManager() {
         toast.error('Erro ao excluir despesa');
         console.error('Erro ao excluir despesa:', error);
         return;
+      }
+
+      if (expenseToDelete) {
+        const { data: matchedTx } = await supabase
+          .from('financial_transactions')
+          .select('id')
+          .eq('type', 'SAIDA')
+          .eq('description', expenseToDelete.description)
+          .eq('amount', expenseToDelete.amount)
+          .eq('category', expenseToDelete.category)
+          .limit(1);
+
+        if (matchedTx && matchedTx.length > 0) {
+          await supabase
+            .from('financial_transactions')
+            .delete()
+            .eq('id', matchedTx[0].id);
+        }
       }
 
       toast.success('Despesa excluída com sucesso');
@@ -450,7 +499,13 @@ export default function BillsAndExpensesManager() {
   const handleBillInputChange = (e) => {
     const { name, value } = e.target;
     if (name === 'due_date' || name === 'payment_date') return; // datas tratadas separadamente
-    setBillFormData(prev => ({ ...prev, [name]: value }));
+    setBillFormData(prev => ({
+      ...prev,
+      [name]: value,
+      ...(name === 'status' && value === 'PAGO' && !prev.payment_date
+        ? { payment_date: new Date() }
+        : {})
+    }));
   };
 
   const handleBillDateChange = (e) => {
@@ -582,6 +637,13 @@ export default function BillsAndExpensesManager() {
   const handleSubmitBill = async (e) => {
     e.preventDefault();
 
+    const effectivePaymentDate =
+      billFormData.status === 'PAGO'
+        ? formatDateForDB(billFormData.payment_date || new Date())
+        : billFormData.payment_date
+          ? formatDateForDB(billFormData.payment_date)
+          : null;
+
     const billData = {
       description: billFormData.description,
       amount: parseFloat(billFormData.amount) || 0,
@@ -589,12 +651,14 @@ export default function BillsAndExpensesManager() {
       due_date: formatDateForDB(billFormData.due_date),
       notify_days_before: parseInt(billFormData.notify_days_before),
       status: billFormData.status,
-      payment_date: billFormData.payment_date ? formatDateForDB(billFormData.payment_date) : null,
+      payment_date: effectivePaymentDate,
       created_by: user?.email || 'anonymous'
     };
 
     try {
       if (isEditingBill) {
+        const oldBill = bills.find((b: any) => b.id === currentBillId);
+
         const { error } = await supabase
           .from('bills')
           .update(billData)
@@ -604,6 +668,75 @@ export default function BillsAndExpensesManager() {
           toast.error('Erro ao atualizar conta');
           console.error('Erro ao atualizar conta:', error);
           return;
+        }
+
+        // Sincronizar despesa e transação financeira vinculadas caso a conta seja paga
+        if (billData.status === 'PAGO') {
+          const { data: existingExpenses } = await supabase
+            .from('expenses')
+            .select('id')
+            .eq('bill_id', currentBillId);
+
+          if (existingExpenses && existingExpenses.length > 0) {
+            await supabase
+              .from('expenses')
+              .update({
+                description: billData.description,
+                amount: billData.amount,
+                category: billData.category,
+                date: effectivePaymentDate
+              })
+              .eq('bill_id', currentBillId);
+          } else {
+            await supabase
+              .from('expenses')
+              .insert([{
+                description: billData.description,
+                amount: billData.amount,
+                category: billData.category,
+                date: effectivePaymentDate,
+                created_by: user?.email || 'anonymous',
+                bill_id: currentBillId
+              }]);
+          }
+
+          if (oldBill) {
+            const { data: matchedTx } = await supabase
+              .from('financial_transactions')
+              .select('id')
+              .eq('type', 'SAIDA')
+              .eq('description', oldBill.description)
+              .eq('amount', oldBill.amount)
+              .eq('category', oldBill.category)
+              .limit(1);
+
+            if (matchedTx && matchedTx.length > 0) {
+              await supabase
+                .from('financial_transactions')
+                .update({
+                  description: billData.description,
+                  amount: billData.amount,
+                  category: billData.category
+                })
+                .eq('id', matchedTx[0].id);
+            } else if (oldBill.status !== 'PAGO') {
+              await supabase
+                .from('financial_transactions')
+                .insert([{
+                  type: 'SAIDA',
+                  description: billData.description,
+                  amount: billData.amount,
+                  category: billData.category,
+                  created_by: user?.email || 'anonymous'
+                }]);
+            }
+          }
+        } else if (oldBill && oldBill.status === 'PAGO') {
+          // Se deixou de ser PAGO (voltou para PENDENTE/ATRASADO), remove a despesa vinculada
+          await supabase
+            .from('expenses')
+            .delete()
+            .eq('bill_id', currentBillId);
         }
 
         toast.success('Conta atualizada com sucesso');
@@ -634,6 +767,8 @@ export default function BillsAndExpensesManager() {
     if (!confirm('Tem certeza que deseja excluir esta conta?')) return;
   
     try {
+      const billToDelete = bills.find((b: any) => b.id === billId);
+
       // Primeiro, verifique se há uma despesa relacionada a esta conta
       const { data: relatedExpense, error: findError } = await supabase
         .from('expenses')
@@ -656,6 +791,25 @@ export default function BillsAndExpensesManager() {
         if (expenseDeleteError) {
           toast.error('Erro ao excluir despesa relacionada');
           console.error('Erro ao excluir despesa relacionada:', expenseDeleteError);
+        }
+      }
+
+      // Se a conta estava paga, remove a transação financeira correspondente
+      if (billToDelete && billToDelete.status === 'PAGO') {
+        const { data: matchedTx } = await supabase
+          .from('financial_transactions')
+          .select('id')
+          .eq('type', 'SAIDA')
+          .eq('description', billToDelete.description)
+          .eq('amount', billToDelete.amount)
+          .eq('category', billToDelete.category)
+          .limit(1);
+
+        if (matchedTx && matchedTx.length > 0) {
+          await supabase
+            .from('financial_transactions')
+            .delete()
+            .eq('id', matchedTx[0].id);
         }
       }
   
@@ -810,42 +964,46 @@ export default function BillsAndExpensesManager() {
                       <p className="text-gray-500">Nenhuma despesa encontrada</p>
                     </div>
                   ) : (
-                    <table className="w-full">
+                    <table className="w-full text-sm">
                       <thead>
-                        <tr className="border-b border-gray-200">
-                          <th className="text-left py-4 px-4 font-semibold text-gray-600">Data</th>
-                          <th className="text-left py-4 px-4 font-semibold text-gray-600">Descrição</th>
-                          <th className="text-left py-4 px-4 font-semibold text-gray-600">Categoria</th>
-                          <th className="text-right py-4 px-4 font-semibold text-gray-600">Valor</th>
-                          <th className="text-right py-4 px-4 font-semibold text-gray-600">Ações</th>
+                        <tr className="border-b border-gray-200 text-xs uppercase text-gray-500">
+                          <th className="text-left py-3 px-2 font-semibold">Data</th>
+                          <th className="text-left py-3 px-2 font-semibold">Descrição</th>
+                          <th className="text-left py-3 px-2 font-semibold">Categoria</th>
+                          <th className="text-right py-3 px-2 font-semibold">Valor</th>
+                          <th className="text-right py-3 px-2 font-semibold">Ações</th>
                         </tr>
                       </thead>
                       <tbody>
                         {filteredExpenses.map((expense) => (
-                          <tr key={expense.id} className="border-b border-gray-100 hover:bg-gray-50">
-                            <td className="py-4 px-4">
+                          <tr key={expense.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
+                            <td className="py-2.5 px-2 whitespace-nowrap text-gray-700">
                               {formatDateInPtBR(parseDateWithoutTimezone(expense.date))}
                             </td>
-                            <td className="py-4 px-4">{expense.description}</td>
-                            <td className="py-4 px-4">{expense.category}</td>
-                            <td className="py-4 px-4 text-right text-red-600">
+                            <td className="py-2.5 px-2 font-medium text-gray-900 leading-tight">
+                              {expense.description}
+                            </td>
+                            <td className="py-2.5 px-2 text-xs text-gray-600 whitespace-nowrap">
+                              {expense.category}
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-medium text-red-600 whitespace-nowrap">
                               R$ {expense.amount.toFixed(2)}
                             </td>
-                            <td className="py-4 px-4">
-                              <div className="flex items-center justify-end gap-2">
+                            <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
                                 <button
                                   onClick={() => handleEditExpense(expense)}
-                                  className="p-2 rounded-lg bg-blue-100 text-blue-600 hover:bg-blue-200"
+                                  className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors"
                                   title="Editar despesa"
                                 >
-                                  <Edit2 className="w-4 h-4" />
+                                  <Edit2 className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   onClick={() => handleDeleteExpense(expense.id)}
-                                  className="p-2 rounded-lg bg-red-100 text-red-600 hover:bg-red-200"
+                                  className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 transition-colors"
                                   title="Excluir despesa"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>
@@ -865,56 +1023,61 @@ export default function BillsAndExpensesManager() {
                       <p className="text-gray-500">Nenhuma conta encontrada</p>
                     </div>
                   ) : (
-                    <table className="w-full">
+                    <table className="w-full text-sm">
                       <thead>
-                        <tr className="border-b border-gray-200">
-                          <th className="text-left py-4 px-4 font-semibold text-gray-600">Vencimento</th>
-                          <th className="text-left py-4 px-4 font-semibold text-gray-600">Descrição</th>
-                          <th className="text-left py-4 px-4 font-semibold text-gray-600">Categoria</th>
-                          <th className="text-center py-4 px-4 font-semibold text-gray-600">Status</th>
-                          <th className="text-right py-4 px-4 font-semibold text-gray-600">Valor</th>
-                          <th className="text-right py-4 px-4 font-semibold text-gray-600">Ações</th>
+                        <tr className="border-b border-gray-200 text-xs uppercase text-gray-500">
+                          <th className="text-left py-3 px-2 font-semibold">Vencimento</th>
+                          <th className="text-left py-3 px-2 font-semibold">Descrição</th>
+                          <th className="text-left py-3 px-2 font-semibold">Categoria</th>
+                          <th className="text-center py-3 px-1 font-semibold">Status</th>
+                          <th className="text-right py-3 px-2 font-semibold">Valor</th>
+                          <th className="text-right py-3 px-2 font-semibold">Ações</th>
                         </tr>
                       </thead>
                       <tbody>
                         {filteredBills.map((bill) => (
-                          <tr key={bill.id} className="border-b border-gray-100 hover:bg-gray-50">
-                            <td className="py-4 px-4">
+                          <tr key={bill.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
+                            <td className="py-2.5 px-2 whitespace-nowrap text-gray-700">
                               {formatDateInPtBR(parseDateWithoutTimezone(bill.due_date))}
                             </td>
-                            <td className="py-4 px-4">{bill.description}</td>
-                            <td className="py-4 px-4">{bill.category}</td>
-                            <td className="py-4 px-4"><span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${BILL_STATUS[bill.status].color}`}>
-                              {BILL_STATUS[bill.status].label}
-                            </span>
+                            <td className="py-2.5 px-2 font-medium text-gray-900 leading-tight">
+                              {bill.description}
                             </td>
-                            <td className="py-4 px-4 text-right text-red-600">
+                            <td className="py-2.5 px-2 text-xs text-gray-600 whitespace-nowrap">
+                              {bill.category}
+                            </td>
+                            <td className="py-2.5 px-1 text-center whitespace-nowrap">
+                              <span className={`inline-flex items-center px-2 py-0.5 rounded-full text-xs font-semibold ${BILL_STATUS[bill.status].color}`}>
+                                {BILL_STATUS[bill.status].label}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-2 text-right font-medium text-red-600 whitespace-nowrap">
                               R$ {bill.amount.toFixed(2)}
                             </td>
-                            <td className="py-4 px-4">
-                              <div className="flex items-center justify-end gap-2">
-                                {bill.status === 'PENDENTE' && (
+                            <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                              <div className="flex items-center justify-end gap-1">
+                                {bill.status !== 'PAGO' && (
                                   <button
                                     onClick={() => handleMarkAsPaid(bill)}
-                                    className="p-2 rounded-lg bg-green-100 text-green-600 hover:bg-green-200"
+                                    className="p-1.5 rounded-lg bg-green-50 text-green-600 hover:bg-green-100 transition-colors"
                                     title="Marcar como pago"
                                   >
-                                    <span className="block w-4 h-4">✓</span>
+                                    <span className="block w-3.5 h-3.5 text-center font-bold text-xs leading-none">✓</span>
                                   </button>
                                 )}
                                 <button
                                   onClick={() => handleEditBill(bill)}
-                                  className="p-2 rounded-lg bg-blue-100 text-blue-600 hover:bg-blue-200"
+                                  className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors"
                                   title="Editar conta"
                                 >
-                                  <Edit2 className="w-4 h-4" />
+                                  <Edit2 className="w-3.5 h-3.5" />
                                 </button>
                                 <button
                                   onClick={() => handleDeleteBill(bill.id)}
-                                  className="p-2 rounded-lg bg-red-100 text-red-600 hover:bg-red-200"
+                                  className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 transition-colors"
                                   title="Excluir conta"
                                 >
-                                  <Trash2 className="w-4 h-4" />
+                                  <Trash2 className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>

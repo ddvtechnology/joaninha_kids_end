@@ -27,23 +27,31 @@ export default function StockControl() {
   const fetchProducts = useCallback(async () => {
     setLoadingProducts(true);
     try {
-      let query = supabase
-        .from('products')
-        .select('*')
-        .eq('hidden', false)
-        .gt('stock_quantity', 0) // Regra aplicada para TODA a página
-        .order('name');
+      const pageSize = 1000;
+      let from = 0;
+      let allProducts: Product[] = [];
 
-      query = query.limit(MAX_PRODUCTS_LOAD);
+      while (from < MAX_PRODUCTS_LOAD) {
+        const { data, error } = await supabase
+          .from('products')
+          .select('*')
+          .eq('hidden', false)
+          .gt('stock_quantity', 0) // Regra aplicada para TODA a página
+          .order('name')
+          .range(from, from + pageSize - 1);
 
-      const { data, error } = await query;
+        if (error) {
+          toast.error('Erro ao carregar estoque');
+          return;
+        }
 
-      if (error) {
-        toast.error('Erro ao carregar estoque');
-        return;
+        if (!data || data.length === 0) break;
+        allProducts = [...allProducts, ...(data as Product[])];
+        if (data.length < pageSize) break;
+        from += pageSize;
       }
 
-      setProducts(data || []);
+      setProducts(allProducts);
     } finally {
       setLoadingProducts(false);
     }
@@ -240,16 +248,16 @@ export default function StockControl() {
             {loadingProducts ? (
               <div className="py-12 text-center text-gray-500">Carregando estoque...</div>
             ) : (
-            <table className="w-full">
+            <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-gray-200 bg-gray-50">
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600 rounded-tl-lg">Produto</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Categoria</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Sexo</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Tamanho</th>
-                  <th className="text-center py-4 px-4 font-semibold text-gray-600">Status</th>
-                  <th className="text-right py-4 px-4 font-semibold text-gray-600">Qtd. Estoque</th>
-                  <th className="text-right py-4 px-4 font-semibold text-gray-600 rounded-tr-lg">Ação</th>
+                <tr className="border-b border-gray-200 text-xs uppercase text-gray-500">
+                  <th className="text-left py-3 px-2 font-semibold">Produto</th>
+                  <th className="text-left py-3 px-2 font-semibold">Categoria</th>
+                  <th className="text-center py-3 px-1 font-semibold">Sexo</th>
+                  <th className="text-center py-3 px-1 font-semibold">Tam.</th>
+                  <th className="text-center py-3 px-1 font-semibold">Status</th>
+                  <th className="text-center py-3 px-2 font-semibold">Qtd. Estoque</th>
+                  <th className="text-right py-3 px-2 font-semibold">Ação</th>
                 </tr>
               </thead>
               <tbody>
@@ -259,37 +267,43 @@ export default function StockControl() {
 
                   return (
                     <tr key={product.id} className="border-b border-gray-100 hover:bg-pink-50 transition-colors">
-                      <td className="py-4 px-4">
-                        <p className="font-medium text-gray-900">{product.name}</p>
-                        <p className="text-sm text-gray-500">Ref: {product.reference || '-'} | {product.brand || 'Sem marca'}</p>
+                      <td className="py-2.5 px-2">
+                        <p className="font-medium text-gray-900 leading-tight">{product.name}</p>
+                        <p className="text-xs text-gray-500">Ref: {product.reference || '-'} | {product.brand || 'Sem marca'}</p>
                       </td>
-                      <td className="py-4 px-4 text-gray-700">{product.category}</td>
-                      <td className="py-4 px-4 text-gray-700">{product.gender || 'UNISSEX'}</td>
-                      <td className="py-4 px-4 font-medium text-gray-800">{product.size || '-'}</td>
-                      <td className="py-4 px-4 text-center">
+                      <td className="py-2.5 px-2 text-xs text-gray-600 whitespace-nowrap">
+                        {product.category?.replace(/_/g, ' ')}
+                      </td>
+                      <td className="py-2.5 px-1 text-center text-xs text-gray-600 whitespace-nowrap">
+                        {product.gender || 'UNISSEX'}
+                      </td>
+                      <td className="py-2.5 px-1 text-center font-medium text-gray-700 whitespace-nowrap">
+                        {product.size || '-'}
+                      </td>
+                      <td className="py-2.5 px-1 text-center whitespace-nowrap">
                         {isLowStock ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-red-100 text-red-800">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-red-100 text-red-800">
                             <AlertCircle className="w-3 h-3" />
                             Baixo
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-xs font-medium bg-green-100 text-green-800">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
                             Normal
                           </span>
                         )}
                       </td>
-                      <td className="py-4 px-4 text-right">
-                        <span className={`text-lg font-semibold ${isLowStock ? 'text-red-600' : 'text-gray-900'}`}>
+                      <td className="py-2.5 px-2 text-center whitespace-nowrap">
+                        <span className={`inline-block px-2.5 py-0.5 rounded-md font-semibold text-sm ${isLowStock ? 'bg-red-50 text-red-600' : 'bg-gray-100 text-gray-900'}`}>
                           {stock}
                         </span>
                       </td>
-                      <td className="py-4 px-4 text-right">
+                      <td className="py-2.5 px-2 text-right whitespace-nowrap">
                         <button
                           onClick={() => handleEditStock(product)}
-                          className="p-2 rounded-lg bg-pink-100 text-pink-600 hover:bg-pink-200 transition-colors inline-flex items-center justify-center"
+                          className="p-1.5 rounded-lg bg-pink-100 text-pink-600 hover:bg-pink-200 transition-colors inline-flex items-center justify-center"
                           title="Ajustar Estoque"
                         >
-                          <Edit2 className="w-4 h-4" />
+                          <Edit2 className="w-3.5 h-3.5" />
                         </button>
                       </td>
                     </tr>

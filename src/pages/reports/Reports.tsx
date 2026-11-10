@@ -119,26 +119,41 @@ export default function Reports() {
       console.log('Consultando vendas de:', startISO, 'até:', endISO);
       console.log('Filtro de método de pagamento:', paymentMethodFilter);
 
-      // Consulta de vendas
-      let salesQuery = supabase
-        .from('sales')
-        .select('*, customer:customers(name), items:sale_items(*, product:products(*))')
-        .gte('created_at', startISO)
-        .lte('created_at', endISO)
-        .order('created_at', { ascending: false });
+      // Consulta de vendas — paginada para não cortar em 1.000 vendas
+      const salesPageSize = 1000;
+      let salesFrom = 0;
+      let salesData: Sale[] = [];
 
-      if (paymentMethodFilter !== 'ALL') {
-        salesQuery = salesQuery.eq('payment_method', paymentMethodFilter);
+      while (true) {
+        let salesQuery = supabase
+          .from('sales')
+          .select('*, customer:customers(name), items:sale_items(*, product:products(*))')
+          .gte('created_at', startISO)
+          .lte('created_at', endISO)
+          .order('created_at', { ascending: false });
+
+        if (paymentMethodFilter !== 'ALL') {
+          salesQuery = salesQuery.eq('payment_method', paymentMethodFilter);
+        }
+
+        const { data: salesPage, error: salesError } = await salesQuery.range(
+          salesFrom,
+          salesFrom + salesPageSize - 1
+        );
+
+        if (salesError) {
+          console.error('Erro ao buscar vendas:', salesError);
+          setErrorMessage(`Erro ao buscar vendas: ${salesError.message}`);
+          break;
+        }
+
+        if (!salesPage || salesPage.length === 0) break;
+        salesData = [...salesData, ...(salesPage as Sale[])];
+        if (salesPage.length < salesPageSize) break;
+        salesFrom += salesPageSize;
       }
 
-      const { data: salesData, error: salesError } = await salesQuery;
-      
-      if (salesError) {
-        console.error('Erro ao buscar vendas:', salesError);
-        setErrorMessage(`Erro ao buscar vendas: ${salesError.message}`);
-      }
-
-      console.log('Vendas encontradas:', salesData?.length);
+      console.log('Vendas encontradas:', salesData.length);
 
       // Consulta de despesas
       const formattedStartDate = formatDateForDB(startDate);
@@ -156,41 +171,63 @@ export default function Reports() {
         setErrorMessage(`Erro ao buscar despesas: ${expensesError.message}`);
       }
 
-      // Buscar contas pagas (bills) dentro do período para incluir no relatório
-      const { data: paidBillsData, error: paidBillsError } = await supabase
-        .from('bills')
-        .select('*')
-        .eq('status', 'PAGO')
-        .gte('payment_date', formattedStartDate)
-        .lte('payment_date', formattedEndDate)
-        .order('payment_date', { ascending: false });
+      // Buscar contas pagas (bills) dentro do período (pela data de pagamento, ou vencimento se payment_date for nulo)
+      // que ainda não tenham registro vinculado em expenses (bill_id)
+      const [{ data: paidBillsData, error: paidBillsError }, { data: linkedExpensesData }] = await Promise.all([
+        supabase
+          .from('bills')
+          .select('*')
+          .eq('status', 'PAGO')
+          .or(
+            `and(payment_date.gte.${formattedStartDate},payment_date.lte.${formattedEndDate}),and(payment_date.is.null,due_date.gte.${formattedStartDate},due_date.lte.${formattedEndDate})`
+          )
+          .order('payment_date', { ascending: false }),
+        supabase
+          .from('expenses')
+          .select('bill_id, description, date')
+      ]);
 
       if (paidBillsError) {
         console.error('Erro ao buscar contas pagas:', paidBillsError);
         setErrorMessage(`Erro ao buscar contas pagas: ${paidBillsError.message}`);
       }
 
+      const linkedBillIds = new Set(
+        (linkedExpensesData || [])
+          .map((e: { bill_id?: string | null }) => e.bill_id)
+          .filter(Boolean)
+      );
+
+      const isBillAlreadyInExpenses = (bill: any) => {
+        if (linkedBillIds.has(bill.id)) return true;
+        const billDesc = (bill.description || '').trim().toLowerCase();
+        return (linkedExpensesData || []).some((e: any) => {
+          const expDesc = (e.description || '').trim().toLowerCase();
+          const expDate = (e.date || '').slice(0, 10);
+          return expDesc === billDesc && (expDate === bill.due_date || expDate === bill.payment_date);
+        });
+      };
+
+      const mappedPaidBills = (paidBillsData || [])
+        .filter((bill: any) => !isBillAlreadyInExpenses(bill))
+        .map((bill: any) => ({
+          id: bill.id,
+          description: bill.description,
+          amount: Number(bill.amount),
+          category: bill.category,
+          date: bill.payment_date || bill.due_date,
+          created_at: bill.updated_at || bill.created_at,
+          created_by: bill.created_by,
+          bill_id: bill.id,
+          isBill: true
+        }));
+
+      const combinedExpenses = [...(expensesData || []), ...mappedPaidBills].sort((a: any, b: any) =>
+        (b.date || '').localeCompare(a.date || '')
+      );
+
       console.log('Despesas encontradas:', expensesData?.length);
-      console.log('Contas pagas encontradas:', paidBillsData?.length);
-
-      // Filtrar contas pagas que já possuem despesa vinculada
-      const billsWithNoExpense = (paidBillsData || []).filter(bill => {
-        return !(expensesData || []).some(expense => expense.bill_id === bill.id);
-      });
-
-      // Mapear contas pagas restantes para formato de despesa para unificar exibição
-      const mappedPaidBills = billsWithNoExpense.map(bill => ({
-        id: bill.id,
-        description: bill.description,
-        amount: bill.amount,
-        category: bill.category,
-        date: bill.payment_date,
-        created_by: bill.created_by,
-        isBill: true  // flag para identificar que é uma conta paga
-      }));
-
-      // Unir despesas e contas pagas filtradas
-      const combinedExpenses = [...(expensesData || []), ...mappedPaidBills];
+      console.log('Contas pagas sem vínculo adicionadas:', mappedPaidBills.length);
 
       setSales(salesData || []);
       setExpenses(combinedExpenses);

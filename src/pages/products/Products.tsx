@@ -35,40 +35,57 @@ export default function Products() {
     setLoadingProducts(true);
     try {
       const term = (search ?? '').trim();
-      let query = supabase
-        .from('products')
-        .select('*')
-        .eq('hidden', false)
-        .order('name');
+      const pageSize = 1000;
+      let from = 0;
+      let allProducts: Product[] = [];
 
-      if (category) {
-        query = query.eq('category', category);
+      while (from < MAX_PRODUCTS_LOAD) {
+        let query = supabase
+          .from('products')
+          .select('*')
+          .eq('hidden', false)
+          .order('name');
+
+        if (category) {
+          query = query.eq('category', category);
+        }
+
+        if (term.length > 0) {
+          const pattern = `%${escapeIlike(term)}%`;
+          query = query.or(
+            `name.ilike.${pattern},reference.ilike.${pattern},brand.ilike.${pattern},size.ilike.${pattern}`
+          );
+        }
+
+        const { data, error } = await query.range(from, from + pageSize - 1);
+
+        if (error) {
+          toast.error('Erro ao carregar produtos');
+          return;
+        }
+
+        if (!data || data.length === 0) break;
+        allProducts = [...allProducts, ...(data as Product[])];
+        if (data.length < pageSize) break;
+        from += pageSize;
       }
 
-      if (term.length > 0) {
-        const pattern = `%${escapeIlike(term)}%`;
-        query = query.or(
-          `name.ilike.${pattern},reference.ilike.${pattern},brand.ilike.${pattern},size.ilike.${pattern}`
-        );
-      } else {
-        query = query.limit(MAX_PRODUCTS_LOAD);
-      }
-
-      const { data, error } = await query;
-
-      if (error) {
-        toast.error('Erro ao carregar produtos');
-        return;
-      }
-
-      setProducts(data || []);
+      setProducts(allProducts);
     } finally {
       setLoadingProducts(false);
     }
   }, []);
 
   useEffect(() => {
-    fetchProducts(searchTerm, selectedCategory || undefined);
+    const term = searchTerm.trim();
+    if (term === '') {
+      fetchProducts('', selectedCategory || undefined);
+      return;
+    }
+    const timerId = window.setTimeout(() => {
+      fetchProducts(term, selectedCategory || undefined);
+    }, 300);
+    return () => window.clearTimeout(timerId);
   }, [searchTerm, selectedCategory, fetchProducts]);
 
   const handleInputChange = (
@@ -132,7 +149,6 @@ export default function Products() {
       sale_price: parseFloat(formData.sale_price) || 0,
       stock_quantity: parseInt(formData.stock_quantity) || 0,
       updated_at: new Date().toISOString(),
-      created_by: user?.email,
       updated_by: user?.email,
       hidden: false
     };
@@ -152,7 +168,7 @@ export default function Products() {
     } else {
       const { error } = await supabase
         .from('products')
-        .insert([productData]);
+        .insert([{ ...productData, created_by: user?.email }]);
 
       if (error) {
         toast.error('Erro ao cadastrar produto');
@@ -219,41 +235,47 @@ export default function Products() {
             {loadingProducts ? (
               <div className="py-12 text-center text-gray-500">Carregando produtos...</div>
             ) : (
-            <table className="w-full">
+            <table className="w-full text-sm">
               <thead>
-                <tr className="border-b border-gray-200">
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Nome</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Marca</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Referência</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Tamanho</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Categoria</th>
-                  <th className="text-left py-4 px-4 font-semibold text-gray-600">Sexo</th>
-                  <th className="text-right py-4 px-4 font-semibold text-gray-600">Preço</th>
-                  <th className="text-right py-4 px-4 font-semibold text-gray-600">Estoque</th>
-                  <th className="text-right py-4 px-4 font-semibold text-gray-600">Ações</th>
+                <tr className="border-b border-gray-200 text-xs uppercase text-gray-500">
+                  <th className="text-left py-3 px-2 font-semibold">Nome</th>
+                  <th className="text-left py-3 px-2 font-semibold">Marca</th>
+                  <th className="text-left py-3 px-2 font-semibold">Referência</th>
+                  <th className="text-center py-3 px-1 font-semibold">Tam.</th>
+                  <th className="text-left py-3 px-2 font-semibold">Categoria</th>
+                  <th className="text-center py-3 px-1 font-semibold">Sexo</th>
+                  <th className="text-right py-3 px-2 font-semibold">Preço</th>
+                  <th className="text-center py-3 px-1 font-semibold">Estoque</th>
+                  <th className="text-right py-3 px-2 font-semibold">Ações</th>
                 </tr>
               </thead>
               <tbody>
                 {filteredProducts.map((product) => (
-                  <tr key={product.id} className="border-b border-gray-100 hover:bg-gray-50">
-                    <td className="py-4 px-4">
-                      <p className="font-medium text-gray-900">{product.name}</p>
+                  <tr key={product.id} className="border-b border-gray-100 hover:bg-gray-50 transition-colors">
+                    <td className="py-2.5 px-2">
+                      <p className="font-medium text-gray-900 leading-tight">{product.name}</p>
                     </td>
-                    <td className="py-4 px-4">
-                      <p className="text-gray-700">{product.brand || '-'}</p>
+                    <td className="py-2.5 px-2">
+                      <p className="text-gray-600 text-xs whitespace-nowrap">{product.brand || '-'}</p>
                     </td>
-                    <td className="py-4 px-4">
-                      <p className="text-gray-700">{product.reference || '-'}</p>
+                    <td className="py-2.5 px-2">
+                      <p className="text-gray-600 text-xs whitespace-nowrap">{product.reference || '-'}</p>
                     </td>
-                    <td className="py-4 px-4">
-                      <p className="text-gray-700">{product.size || '-'}</p>
+                    <td className="py-2.5 px-1 text-center font-medium text-gray-700 whitespace-nowrap">
+                      {product.size || '-'}
                     </td>
-                    <td className="py-4 px-4">{product.category}</td>
-                    <td className="py-4 px-4 text-gray-700">{product.gender || 'UNISSEX'}</td>
-                    <td className="py-4 px-4 text-right">R$ {(product.sale_price ?? 0).toFixed(2)}</td>
-                    <td className="py-4 px-4 text-right">
+                    <td className="py-2.5 px-2 text-xs text-gray-600 whitespace-nowrap">
+                      {product.category?.replace(/_/g, ' ')}
+                    </td>
+                    <td className="py-2.5 px-1 text-center text-xs text-gray-600 whitespace-nowrap">
+                      {product.gender || 'UNISSEX'}
+                    </td>
+                    <td className="py-2.5 px-2 text-right font-medium text-gray-900 whitespace-nowrap">
+                      R$ {(product.sale_price ?? 0).toFixed(2)}
+                    </td>
+                    <td className="py-2.5 px-1 text-center whitespace-nowrap">
                       <span
-                        className={`px-2 py-1 rounded-lg text-sm ${
+                        className={`inline-block px-2 py-0.5 rounded-md text-xs font-semibold ${
                           (product.stock_quantity ?? 0) <= 5
                             ? 'bg-red-100 text-red-700'
                             : 'bg-green-100 text-green-700'
@@ -262,19 +284,21 @@ export default function Products() {
                         {product.stock_quantity ?? 0}
                       </span>
                     </td>
-                    <td className="py-4 px-4 text-right">
-                      <div className="flex items-center justify-end gap-2">
+                    <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                      <div className="flex items-center justify-end gap-1">
                         <button
                           onClick={() => handleEdit(product)}
-                          className="p-2 rounded-lg bg-blue-100 text-blue-600 hover:bg-blue-200"
+                          className="p-1.5 rounded-lg bg-blue-50 text-blue-600 hover:bg-blue-100 transition-colors"
+                          title="Editar"
                         >
-                          <Edit2 className="w-4 h-4" />
+                          <Edit2 className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleDelete(product.id)}
-                          className="p-2 rounded-lg bg-red-100 text-red-600 hover:bg-red-200"
+                          className="p-1.5 rounded-lg bg-red-50 text-red-600 hover:bg-red-100 transition-colors"
+                          title="Excluir"
                         >
-                          <Trash2 className="w-4 h-4" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       </div>
                     </td>

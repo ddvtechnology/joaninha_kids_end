@@ -47,9 +47,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
       toast.success('Login realizado com sucesso!');
       navigate('/');
-    } catch (error: any) {
-      console.error('Error signing in:', error.message);
-      toast.error(error.message || 'Erro ao fazer login');
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : 'Erro ao fazer login';
+      console.error('Error signing in:', message);
+      toast.error(
+        message === 'Invalid login credentials'
+          ? 'E-mail ou senha incorretos'
+          : message || 'Erro ao fazer login'
+      );
       throw error;
     }
   };

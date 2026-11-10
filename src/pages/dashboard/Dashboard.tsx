@@ -147,22 +147,34 @@ const Dashboard = () => {
     const startDateStr = format(startDate, 'yyyy-MM-dd');
     const endDateStr = format(endDate, 'yyyy-MM-dd');
 
-    // Current period revenue (from sales)
-    const { data: salesData, error: salesError, count } = await supabase
-      .from('sales')
-      .select('*, customer:customers(name, phone), items:sale_items(*)', { count: 'exact' })
-      .gte('created_at', startDate.toISOString())
-      .lte('created_at', endDate.toISOString())
-      .order('created_at', { ascending: false });
+    // Current period revenue (from sales) — paginado para não cortar em 1.000 vendas
+    const salesPageSize = 1000;
+    let salesFrom = 0;
+    let allSalesData: Sale[] = [];
 
-    if (salesError) {
-      console.error('Erro ao buscar vendas:', salesError);
-      return;
+    while (true) {
+      const { data: salesPage, error: salesError } = await supabase
+        .from('sales')
+        .select('*, customer:customers(name, phone), items:sale_items(*)')
+        .gte('created_at', startDate.toISOString())
+        .lte('created_at', endDate.toISOString())
+        .order('created_at', { ascending: false })
+        .range(salesFrom, salesFrom + salesPageSize - 1);
+
+      if (salesError) {
+        console.error('Erro ao buscar vendas:', salesError);
+        return;
+      }
+
+      if (!salesPage || salesPage.length === 0) break;
+      allSalesData = [...allSalesData, ...(salesPage as Sale[])];
+      if (salesPage.length < salesPageSize) break;
+      salesFrom += salesPageSize;
     }
 
-    setPeriodSales(salesData || []);
-    const revenue = salesData?.reduce((acc, item) => acc + (item.total_amount || 0), 0) || 0;
-    const salesCount = count || 0;
+    setPeriodSales(allSalesData);
+    const revenue = allSalesData.reduce((acc, item) => acc + (item.total_amount || 0), 0);
+    const salesCount = allSalesData.length;
 
     // Current period expenses
     const { data: expensesData, error: expensesError } = await supabase
@@ -177,8 +189,61 @@ const Dashboard = () => {
       return;
     }
 
-    setPeriodExpenses(expensesData || []);
-    const costs = expensesData?.reduce((acc, item) => acc + parseFloat(item.amount), 0) || 0;
+    // Buscar contas pagas no período que ainda não tenham registro vinculado em expenses
+    const [{ data: paidBillsData, error: paidBillsError }, { data: linkedExpensesData }] = await Promise.all([
+      supabase
+        .from('bills')
+        .select('*')
+        .eq('status', 'PAGO')
+        .or(
+          `and(payment_date.gte.${startDateStr},payment_date.lte.${startDateStr === endDateStr ? startDateStr : endDateStr}),and(payment_date.is.null,due_date.gte.${startDateStr},due_date.lte.${endDateStr})`
+        )
+        .order('payment_date', { ascending: false }),
+      supabase
+        .from('expenses')
+        .select('bill_id, description, date')
+    ]);
+
+    if (paidBillsError) {
+      console.error('Erro ao buscar contas pagas:', paidBillsError);
+    }
+
+    const linkedBillIds = new Set(
+      (linkedExpensesData || [])
+        .map((e: { bill_id?: string | null }) => e.bill_id)
+        .filter(Boolean)
+    );
+
+    const isBillAlreadyInExpenses = (bill: any) => {
+      if (linkedBillIds.has(bill.id)) return true;
+      const billDesc = (bill.description || '').trim().toLowerCase();
+      return (linkedExpensesData || []).some((e: any) => {
+        const expDesc = (e.description || '').trim().toLowerCase();
+        const expDate = (e.date || '').slice(0, 10);
+        return expDesc === billDesc && (expDate === bill.due_date || expDate === bill.payment_date);
+      });
+    };
+
+    const mappedPaidBills: Expense[] = (paidBillsData || [])
+      .filter((bill: any) => !isBillAlreadyInExpenses(bill))
+      .map((bill: any) => ({
+        id: bill.id,
+        description: bill.description,
+        amount: Number(bill.amount),
+        category: bill.category,
+        date: bill.payment_date || bill.due_date,
+        created_at: bill.updated_at || bill.created_at,
+        created_by: bill.created_by,
+        bill_id: bill.id
+      }));
+
+    const combinedExpenses: Expense[] = [
+      ...((expensesData as Expense[]) || []),
+      ...mappedPaidBills
+    ].sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+
+    setPeriodExpenses(combinedExpenses);
+    const costs = combinedExpenses.reduce((acc, item) => acc + Number(item.amount || 0), 0);
 
     // Calculate profit
     const profit = revenue - costs;
@@ -221,17 +286,28 @@ const Dashboard = () => {
     if (!user) return;
 
     // hidden=false = produtos visíveis/ativos; hidden=true = ocultos/encerrados
-    const { data, error } = await supabase
-      .from('products')
-      .select('stock_quantity')
-      .eq('hidden', false);
+    const pageSize = 1000;
+    let from = 0;
+    let totalStock = 0;
 
-    if (error) {
-      console.error('Erro ao buscar estoque:', error);
-      return;
+    while (true) {
+      const { data, error } = await supabase
+        .from('products')
+        .select('stock_quantity')
+        .eq('hidden', false)
+        .range(from, from + pageSize - 1);
+
+      if (error) {
+        console.error('Erro ao buscar estoque:', error);
+        return;
+      }
+
+      if (!data || data.length === 0) break;
+      totalStock += data.reduce((acc, item) => acc + (item.stock_quantity || 0), 0);
+      if (data.length < pageSize) break;
+      from += pageSize;
     }
 
-    const totalStock = data?.reduce((acc, item) => acc + (item.stock_quantity || 0), 0) || 0;
     setStockQuantity(totalStock);
   }, [user]);
 
@@ -491,21 +567,21 @@ const Dashboard = () => {
                 {selectedSale.items && selectedSale.items.length > 0 ? (
                   <div className="border rounded-xl overflow-hidden">
                     <table className="w-full text-sm">
-                      <thead className="bg-gray-50 text-gray-600">
+                      <thead className="bg-gray-50 text-gray-500 text-xs uppercase">
                         <tr>
-                          <th className="text-left p-3 font-medium">Produto</th>
-                          <th className="text-center p-3 font-medium">Qtd</th>
-                          <th className="text-right p-3 font-medium">Unit.</th>
-                          <th className="text-right p-3 font-medium">Total</th>
+                          <th className="text-left py-2 px-2.5 font-semibold">Produto</th>
+                          <th className="text-center py-2 px-1 font-semibold">Qtd</th>
+                          <th className="text-right py-2 px-2 font-semibold">Unit.</th>
+                          <th className="text-right py-2 px-2.5 font-semibold">Total</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y">
+                      <tbody className="divide-y divide-gray-100">
                         {selectedSale.items.map((item) => (
-                          <tr key={item.id}>
-                            <td className="p-3 text-gray-900">{item.product_name}</td>
-                            <td className="p-3 text-center text-gray-700">{item.quantity}</td>
-                            <td className="p-3 text-right text-gray-700">{formatCurrency(item.unit_price)}</td>
-                            <td className="p-3 text-right font-medium text-gray-900">
+                          <tr key={item.id} className="hover:bg-gray-50 transition-colors">
+                            <td className="py-2 px-2.5 text-gray-900 leading-tight">{item.product_name}</td>
+                            <td className="py-2 px-1 text-center text-gray-700 whitespace-nowrap">{item.quantity}</td>
+                            <td className="py-2 px-2 text-right text-gray-700 whitespace-nowrap">{formatCurrency(item.unit_price)}</td>
+                            <td className="py-2 px-2.5 text-right font-medium text-gray-900 whitespace-nowrap">
                               {formatCurrency(item.total_price)}
                             </td>
                           </tr>
