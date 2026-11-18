@@ -2,6 +2,7 @@ import React from 'react';
 import { Outlet, Navigate, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { LayoutDashboard, Package, DollarSign, LogOut, BarChart3, Receipt, BabyIcon, ClipboardList } from 'lucide-react';
+import { AiChatWidget } from '../components/chat/AiChatWidget';
 
 const DashboardLayout = () => {
   const { user, loading, signOut } = useAuth();
@@ -37,7 +38,7 @@ const DashboardLayout = () => {
     <div className="min-h-screen bg-gradient-to-br from-pink-50 to-purple-50">
       <div className="flex h-screen">
         {/* Sidebar */}
-        <div className="w-72 bg-white shadow-x2">
+        <div className="w-72 shrink-0 bg-white shadow-x2">
           <div className="flex flex-col h-full">
             <div className="flex flex-col items-center p-6 border-b bg-gradient-to-r from-pink-50 to-purple-50">
               <div className="w-32 h-32 bg-gray-100 rounded-full mb-4 flex items-center justify-center border-4 border-pink-200">
@@ -80,12 +81,15 @@ const DashboardLayout = () => {
         </div>
 
         {/* Main Content */}
-        <div className="flex-1 overflow-auto">
-          <div className="p-8">
+        <div className="flex-1 min-w-0 overflow-auto">
+          <div className="p-8 w-full">
             <Outlet />
           </div>
         </div>
       </div>
+
+      {/* Assistente Joaninha IA */}
+      <AiChatWidget />
     </div>
   );
 };

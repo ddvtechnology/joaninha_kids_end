@@ -1,16 +1,13 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import { Package2, Search, Plus, Edit2, Trash2, X } from 'lucide-react';
 import { supabase } from '../../lib/supabase';
 import type { Product, ProductCategory } from '../../types';
 import { PRODUCT_CATEGORIES } from '../../types';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../contexts/AuthContext';
+import { matchesProductSearch } from '../../utils/productSearch';
 
 const MAX_PRODUCTS_LOAD = 5000;
-
-function escapeIlike(term: string): string {
-  return term.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
-}
 
 export default function Products() {
   const { user } = useAuth();
@@ -31,33 +28,21 @@ export default function Products() {
     stock_quantity: ''
   });
 
-  const fetchProducts = useCallback(async (search?: string, category?: string) => {
+  const fetchProducts = useCallback(async () => {
     setLoadingProducts(true);
     try {
-      const term = (search ?? '').trim();
       const pageSize = 1000;
       let from = 0;
       let allProducts: Product[] = [];
 
       while (from < MAX_PRODUCTS_LOAD) {
-        let query = supabase
+        const { data, error } = await supabase
           .from('products')
           .select('*')
           .eq('hidden', false)
-          .order('name');
-
-        if (category) {
-          query = query.eq('category', category);
-        }
-
-        if (term.length > 0) {
-          const pattern = `%${escapeIlike(term)}%`;
-          query = query.or(
-            `name.ilike.${pattern},reference.ilike.${pattern},brand.ilike.${pattern},size.ilike.${pattern}`
-          );
-        }
-
-        const { data, error } = await query.range(from, from + pageSize - 1);
+          .order('name')
+          .order('id')
+          .range(from, from + pageSize - 1);
 
         if (error) {
           toast.error('Erro ao carregar produtos');
@@ -70,23 +55,18 @@ export default function Products() {
         from += pageSize;
       }
 
-      setProducts(allProducts);
+      const uniqueProducts = Array.from(
+        new Map(allProducts.map((p) => [p.id, p])).values()
+      );
+      setProducts(uniqueProducts);
     } finally {
       setLoadingProducts(false);
     }
   }, []);
 
   useEffect(() => {
-    const term = searchTerm.trim();
-    if (term === '') {
-      fetchProducts('', selectedCategory || undefined);
-      return;
-    }
-    const timerId = window.setTimeout(() => {
-      fetchProducts(term, selectedCategory || undefined);
-    }, 300);
-    return () => window.clearTimeout(timerId);
-  }, [searchTerm, selectedCategory, fetchProducts]);
+    fetchProducts();
+  }, [fetchProducts]);
 
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>
@@ -138,7 +118,7 @@ export default function Products() {
     }
 
     toast.success('Produto deletado com sucesso');
-    fetchProducts(searchTerm, selectedCategory || undefined);
+    fetchProducts();
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -180,10 +160,15 @@ export default function Products() {
 
     setShowModal(false);
     resetForm();
-    fetchProducts(searchTerm, selectedCategory || undefined);
+    fetchProducts();
   };
 
-  const filteredProducts = products;
+  const filteredProducts = useMemo(() => {
+    return products.filter((product) => {
+      if (selectedCategory && product.category !== selectedCategory) return false;
+      return matchesProductSearch(product, searchTerm);
+    });
+  }, [products, searchTerm, selectedCategory]);
 
   return (
     <div>

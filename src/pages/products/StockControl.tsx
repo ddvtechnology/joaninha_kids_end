@@ -4,12 +4,9 @@ import { supabase } from '../../lib/supabase';
 import type { Product, ProductCategory } from '../../types';
 import { PRODUCT_CATEGORIES } from '../../types';
 import toast from 'react-hot-toast';
+import { matchesProductSearch } from '../../utils/productSearch';
 
 const MAX_PRODUCTS_LOAD = 5000;
-
-function escapeIlike(term: string): string {
-  return term.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
-}
 
 export default function StockControl() {
   const [products, setProducts] = useState<Product[]>([]);
@@ -38,6 +35,7 @@ export default function StockControl() {
           .eq('hidden', false)
           .gt('stock_quantity', 0) // Regra aplicada para TODA a página
           .order('name')
+          .order('id')
           .range(from, from + pageSize - 1);
 
         if (error) {
@@ -51,7 +49,10 @@ export default function StockControl() {
         from += pageSize;
       }
 
-      setProducts(allProducts);
+      const uniqueProducts = Array.from(
+        new Map(allProducts.map((p) => [p.id, p])).values()
+      );
+      setProducts(uniqueProducts);
     } finally {
       setLoadingProducts(false);
     }
@@ -91,11 +92,7 @@ export default function StockControl() {
   // Apply local filtering since we already loaded the data
   const filteredProducts = useMemo(() => {
     return products.filter((product) => {
-      const matchSearch = searchTerm === '' || 
-        product.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        product.reference?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        product.brand?.toLowerCase().includes(searchTerm.toLowerCase());
-        
+      const matchSearch = matchesProductSearch(product, searchTerm);
       const matchCategory = selectedCategory === '' || product.category === selectedCategory;
       const matchSize = selectedSize === '' || product.size?.toUpperCase().trim() === selectedSize;
       const matchGender = selectedGender === '' || product.gender === selectedGender;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { ShoppingCart, Plus, Minus, Trash2, Search, DollarSign, Edit, X, User, Users, ClipboardList } from 'lucide-react';
 import SalesManagementModal from './SalesManagementModal';
 import { supabase } from '../../lib/supabase';
@@ -6,12 +6,9 @@ import type { Product, Customer, CartItem, PaymentMethod } from '../../types';
 import { PAYMENT_METHODS } from '../../types';
 import toast from 'react-hot-toast';
 import { useAuth } from '../../contexts/AuthContext';
+import { filterAndSortProductsForSales, normalizeSearchText } from '../../utils/productSearch';
 
 const MAX_PRODUCTS_LOAD = 5000;
-
-function escapeIlike(term: string): string {
-  return term.replace(/\\/g, '\\\\').replace(/%/g, '\\%').replace(/_/g, '\\_');
-}
 
 export default function Sales() {
   const { user } = useAuth();
@@ -37,29 +34,21 @@ export default function Sales() {
   const [showCustomerModal, setShowCustomerModal] = useState(false);
   const [showSalesManagement, setShowSalesManagement] = useState(false);
 
-  const fetchProducts = useCallback(async (search?: string) => {
+  const fetchProducts = useCallback(async () => {
     setIsLoading(true);
     try {
-      const term = (search ?? '').trim();
       const pageSize = 1000;
       let from = 0;
       let allProducts: Product[] = [];
 
       while (from < MAX_PRODUCTS_LOAD) {
-        let query = supabase
+        const { data, error } = await supabase
           .from('products')
           .select('*')
           .eq('hidden', false)
-          .order('name');
-
-        if (term.length > 0) {
-          const pattern = `%${escapeIlike(term)}%`;
-          query = query.or(
-            `name.ilike.${pattern},reference.ilike.${pattern},brand.ilike.${pattern},size.ilike.${pattern}`
-          );
-        }
-
-        const { data, error } = await query.range(from, from + pageSize - 1);
+          .order('name')
+          .order('id')
+          .range(from, from + pageSize - 1);
 
         if (error) {
           toast.error('Erro ao carregar produtos');
@@ -73,7 +62,10 @@ export default function Sales() {
         from += pageSize;
       }
 
-      setProducts(allProducts);
+      const uniqueProducts = Array.from(
+        new Map(allProducts.map((p) => [p.id, p])).values()
+      );
+      setProducts(uniqueProducts);
     } catch (err) {
       console.error('Erro inesperado ao buscar produtos:', err);
       toast.error('Erro inesperado ao carregar produtos');
@@ -83,18 +75,9 @@ export default function Sales() {
   }, []);
 
   useEffect(() => {
+    fetchProducts();
     fetchCustomers();
-  }, []);
-
-  useEffect(() => {
-    const term = searchTerm.trim();
-    if (term === '') {
-      fetchProducts('');
-      return;
-    }
-    const timerId = window.setTimeout(() => fetchProducts(term), 300);
-    return () => window.clearTimeout(timerId);
-  }, [searchTerm, fetchProducts]);
+  }, [fetchProducts]);
 
   useEffect(() => {
     const total = calculateSubtotal();
@@ -105,11 +88,12 @@ export default function Sales() {
   }, [cart, discountInput]);
 
   useEffect(() => {
-    // Filtrar clientes com base no termo de pesquisa
-    if (customerSearchTerm) {
+    // Filtrar clientes com base no termo de pesquisa (ignorando acentos)
+    if (customerSearchTerm.trim()) {
+      const q = normalizeSearchText(customerSearchTerm);
       const filtered = customers.filter(customer =>
-        customer.name.toLowerCase().includes(customerSearchTerm.toLowerCase()) ||
-        (customer.phone && customer.phone.includes(customerSearchTerm))
+        normalizeSearchText(customer.name).includes(q) ||
+        (customer.phone && customer.phone.includes(customerSearchTerm.trim()))
       );
       setFilteredCustomers(filtered);
     } else {
@@ -326,7 +310,7 @@ export default function Sales() {
       }
 
       // Estoque é atualizado pelo trigger do banco ao inserir sale_items
-      await fetchProducts(searchTerm);
+      await fetchProducts();
 
       // Pontos do cliente são atualizados pelo trigger do banco ao inserir a venda
       await fetchCustomers();
@@ -362,24 +346,14 @@ export default function Sales() {
     }
   };
 
-  const isProductMatch = (product: Product, term: string) => {
-    const t = term.trim().toLowerCase();
-    if (!t) return true;
-    return (
-      String(product.name ?? '').toLowerCase().includes(t) ||
-      String(product.reference ?? '').toLowerCase().includes(t) ||
-      String(product.brand ?? '').toLowerCase().includes(t) ||
-      String(product.size ?? '').toLowerCase().includes(t)
-    );
-  };
-
-  const productsToShow = !searchTerm.trim()
-    ? products
-    : products.filter(p => isProductMatch(p, searchTerm));
+  const productsToShow = useMemo(
+    () => filterAndSortProductsForSales(products, searchTerm),
+    [products, searchTerm]
+  );
 
   // Função auxiliar para exibir o nome do produto com tamanho (se disponível)
   const getProductDisplayName = (product: Product) => {
-    return product.size ? `${product.name} - ${product.size}` : product.name;
+    return product.size ? `${product.name.trim()} - ${product.size.trim()}` : product.name.trim();
   };
 
   const selectCustomer = (customer: Customer) => {
@@ -388,21 +362,38 @@ export default function Sales() {
   };
 
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+    <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 w-full">
       {/* Lista de Produtos */}
-      <div className="bg-white rounded-2xl shadow-sm p-4 md:p-6">
+      <div className="bg-white rounded-2xl shadow-sm p-4 md:p-6 min-w-0 w-full">
         <div className="mb-6 space-y-4">
-          <h2 className="text-xl font-semibold text-gray-900">Produtos</h2>
+          <div className="flex items-center justify-between">
+            <h2 className="text-xl font-semibold text-gray-900">Produtos</h2>
+            {!isLoading && (
+              <span className="text-xs text-gray-500">
+                {productsToShow.length} {productsToShow.length === 1 ? 'produto' : 'produtos'}
+              </span>
+            )}
+          </div>
           <div className="flex gap-2">
-            <div className="relative flex-1">
+            <div className="relative flex-1 min-w-0">
               <Search className="w-5 h-5 text-gray-400 absolute left-3 top-1/2 transform -translate-y-1/2" />
               <input
                 type="text"
-                placeholder="Buscar produtos..."
+                placeholder="Buscar por nome, tamanho, ref. ou marca..."
                 value={searchTerm}
                 onChange={(e) => setSearchTerm(e.target.value)}
-                className="w-full pl-10 pr-4 py-2 rounded-xl border-2 border-gray-200 focus:border-pink-500 focus:ring focus:ring-pink-200 focus:ring-opacity-50"
+                className="w-full pl-10 pr-9 py-2 rounded-xl border-2 border-gray-200 focus:border-pink-500 focus:ring focus:ring-pink-200 focus:ring-opacity-50"
               />
+              {searchTerm && (
+                <button
+                  type="button"
+                  onClick={() => setSearchTerm('')}
+                  className="absolute right-3 top-1/2 transform -translate-y-1/2 text-gray-400 hover:text-gray-600"
+                  title="Limpar busca"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -417,34 +408,35 @@ export default function Sales() {
         </div>
 
         {isLoading ? (
-          <div className="flex justify-center items-center p-8">
+          <div className="flex justify-center items-center h-[450px] md:h-[600px] p-8">
             <p className="text-gray-500">Carregando produtos...</p>
           </div>
-        ) : products.length === 0 ? (
-          <div className="flex justify-center items-center p-8">
+        ) : productsToShow.length === 0 ? (
+          <div className="flex justify-center items-center h-[450px] md:h-[600px] p-8">
             <p className="text-gray-500">Nenhum produto encontrado</p>
           </div>
         ) : (
-          <div className="space-y-4 max-h-[450px] md:max-h-[600px] overflow-y-auto">
+          <div className="space-y-4 h-[450px] md:h-[600px] overflow-y-auto pr-1">
             {productsToShow.map(product => (
                 <div
                   key={product.id}
                   className="flex flex-col sm:flex-row sm:items-center justify-between p-4 rounded-xl border border-gray-100 hover:border-pink-100 hover:bg-pink-50 transition-colors gap-3"
                 >
-                  <div>
-                    <h3 className="font-medium text-gray-900">{getProductDisplayName(product)}</h3>
-                    <p className="text-sm text-gray-500">
-                      {product.reference} - Estoque: {product.stock_quantity}
+                  <div className="min-w-0 flex-1">
+                    <h3 className="font-medium text-gray-900 break-words">{getProductDisplayName(product)}</h3>
+                    <p className="text-sm text-gray-500 break-words">
+                      {product.reference}
+                      {product.brand?.trim() ? ` · ${product.brand.trim()}` : ''} - Estoque: {product.stock_quantity}
                     </p>
                   </div>
-                  <div className="flex items-center justify-between sm:justify-end w-full sm:w-auto gap-4">
-                    <p className="font-medium text-gray-900">
+                  <div className="flex items-center justify-between sm:justify-end w-full sm:w-auto gap-4 shrink-0">
+                    <p className="font-medium text-gray-900 whitespace-nowrap">
                       R$ {product.sale_price.toFixed(2)}
                     </p>
                     <button
                       onClick={() => addToCart(product)}
                       disabled={product.stock_quantity <= 0}
-                      className="p-2 rounded-lg bg-pink-100 text-pink-600 hover:bg-pink-200 disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="p-2 rounded-lg bg-pink-100 text-pink-600 hover:bg-pink-200 disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                     >
                       <Plus className="w-5 h-5" />
                     </button>
@@ -456,7 +448,7 @@ export default function Sales() {
       </div>
 
       {/* Carrinho */}
-      <div className="bg-white rounded-2xl shadow-sm p-4 md:p-6">
+      <div className="bg-white rounded-2xl shadow-sm p-4 md:p-6 min-w-0 w-full">
         <div className="flex items-center justify-between mb-6">
           <div className="flex items-center gap-3">
             <ShoppingCart className="w-6 h-6 text-pink-600" />
@@ -616,14 +608,14 @@ export default function Sales() {
                 key={item.id}
                 className="flex flex-col sm:flex-row items-start sm:items-center justify-between p-4 rounded-xl bg-gray-50 gap-3"
               >
-                <div>
-                  <h3 className="font-medium text-gray-900">{getProductDisplayName(item)}</h3>
-                  <p className="text-sm text-gray-500">
+                <div className="min-w-0 flex-1">
+                  <h3 className="font-medium text-gray-900 break-words">{getProductDisplayName(item)}</h3>
+                  <p className="text-sm text-gray-500 whitespace-nowrap">
                     R$ {item.sale_price.toFixed(2)} x {item.quantity}
                   </p>
                 </div>
-                <div className="flex items-center justify-between w-full sm:w-auto gap-3">
-                  <p className="font-medium text-gray-900 sm:mr-2">
+                <div className="flex items-center justify-between w-full sm:w-auto gap-3 shrink-0">
+                  <p className="font-medium text-gray-900 sm:mr-2 whitespace-nowrap">
                     R$ {(item.sale_price * item.quantity).toFixed(2)}
                   </p>
                   <div className="flex items-center gap-2">
@@ -754,7 +746,7 @@ export default function Sales() {
         onClose={() => setShowSalesManagement(false)}
         customers={customers}
         onChanged={() => {
-          fetchProducts(searchTerm);
+          fetchProducts();
           fetchCustomers();
         }}
       />

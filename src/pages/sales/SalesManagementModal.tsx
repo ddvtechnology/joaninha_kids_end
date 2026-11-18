@@ -12,6 +12,7 @@ import {
   type ManagedSale,
   type EditableSaleItem,
 } from '../../lib/saleManagement';
+import { matchesProductSearch, normalizeSearchText } from '../../utils/productSearch';
 
 interface Props {
   isOpen: boolean;
@@ -112,6 +113,7 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
             .gte('created_at', rangeStart.toISOString())
             .lte('created_at', rangeEnd.toISOString())
             .order('created_at', { ascending: true })
+            .order('id')
             .range(offset, offset + pageSize - 1);
 
           if (error) {
@@ -126,7 +128,10 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
           offset += pageSize;
         }
 
-        const filtered = filterSalesByLocalDate(allSales, from, to);
+        const uniqueSales = Array.from(
+          new Map(allSales.map((s) => [s.id, s])).values()
+        );
+        const filtered = filterSalesByLocalDate(uniqueSales, from, to);
         setSales(sortSalesChronologically(filtered));
       } finally {
         setLoading(false);
@@ -146,6 +151,7 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
         .from('products')
         .select('*')
         .order('name')
+        .order('id')
         .range(from, from + pageSize - 1);
 
       if (error) {
@@ -160,7 +166,10 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
       from += pageSize;
     }
 
-    const visiveis = allProducts.filter((p) => p.hidden !== true);
+    const uniqueProducts = Array.from(
+      new Map(allProducts.map((p) => [p.id, p])).values()
+    );
+    const visiveis = uniqueProducts.filter((p) => p.hidden !== true);
     setProducts(visiveis);
   }, []);
 
@@ -224,13 +233,14 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
   const filteredSales = sales.filter((sale) => {
     if (sellerFilter && (sale.seller ?? '') !== sellerFilter) return false;
     if (!search.trim()) return true;
-    const t = search.toLowerCase();
-    const customerName = sale.customer?.name?.toLowerCase() ?? '';
-    const itemsText = sale.items?.map((i) => i.product_name).join(' ').toLowerCase() ?? '';
+    const t = normalizeSearchText(search);
+    const customerName = normalizeSearchText(sale.customer?.name);
+    const itemsText = normalizeSearchText(sale.items?.map((i) => i.product_name).join(' '));
+    const sellerName = normalizeSearchText(sale.seller);
     return (
       customerName.includes(t) ||
       itemsText.includes(t) ||
-      sale.seller?.toLowerCase().includes(t) ||
+      sellerName.includes(t) ||
       sale.id.toLowerCase().includes(t)
     );
   });
@@ -248,14 +258,7 @@ export default function SalesManagementModal({ isOpen, onClose, customers, onCha
 
     if (effectiveStock <= 0) return false;
 
-    const term = productSearch.trim().toLowerCase();
-    if (!term) return true;
-    return (
-      p.name.toLowerCase().includes(term) ||
-      (p.reference ?? '').toLowerCase().includes(term) ||
-      (p.brand ?? '').toLowerCase().includes(term) ||
-      (p.size ?? '').toLowerCase().includes(term)
-    );
+    return matchesProductSearch(p, productSearch);
   });
 
   const openDetail = (sale: ManagedSale) => {

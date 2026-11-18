@@ -1,0 +1,13 @@
+{
+  "name": "joaninha-ai-termux-server",
+  "version": "1.0.0",
+  "description": "Servidor Gateway de IA (NVIDIA NIM + Supabase) otimizado para Termux no Redmi Note 12",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.49.4"
+  }
+}
