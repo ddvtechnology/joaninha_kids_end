@@ -61,6 +61,45 @@ const formatDateForDB = (date) => {
   return `${year}-${month}-${day}`;
 };
 
+const formatCurrency = (value: number) =>
+  (Number(value) || 0).toLocaleString('pt-BR', {
+    style: 'currency',
+    currency: 'BRL',
+  });
+
+const formatPercentage = (value: number) =>
+  `${(Number(value) || 0).toLocaleString('pt-BR', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  })}%`;
+
+const normalizeBrandName = (rawBrand?: string | null): { key: string; label: string } => {
+  const cleaned = (rawBrand ?? '').trim().replace(/\s+/g, ' ');
+  if (!cleaned) return { key: 'sem marca', label: 'Sem marca' };
+  const lower = cleaned
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase();
+
+  // Unifica variação de grafia Brandilli / Brandili
+  if (lower === 'brandilli' || lower === 'brandili') {
+    return { key: 'brandili', label: 'Brandili' };
+  }
+
+  const canonicalOverrides: Record<string, string> = {
+    'java baby': 'Java Baby',
+    'kiko baby': 'Kiko Baby',
+    'tileesul': 'Tileesul',
+    'millienina': 'MillieNina',
+    'pith bet kids': 'Pith Bet Kids',
+  };
+
+  return {
+    key: lower,
+    label: canonicalOverrides[lower] || cleaned,
+  };
+};
+
 export default function Reports() {
   const [startDate, setStartDate] = useState<Date | null>(startOfMonth(new Date()));
   const [endDate, setEndDate] = useState<Date | null>(new Date());
@@ -130,7 +169,8 @@ export default function Reports() {
           .select('*, customer:customers(name), items:sale_items(*, product:products(*))')
           .gte('created_at', startISO)
           .lte('created_at', endISO)
-          .order('created_at', { ascending: false });
+          .order('created_at', { ascending: false })
+          .order('id');
 
         if (paymentMethodFilter !== 'ALL') {
           salesQuery = salesQuery.eq('payment_method', paymentMethodFilter);
@@ -153,7 +193,10 @@ export default function Reports() {
         salesFrom += salesPageSize;
       }
 
-      console.log('Vendas encontradas:', salesData.length);
+      const uniqueSales = Array.from(
+        new Map(salesData.map((s) => [s.id, s])).values()
+      );
+      console.log('Vendas encontradas:', uniqueSales.length);
 
       // Consulta de despesas
       const formattedStartDate = formatDateForDB(startDate);
@@ -229,12 +272,12 @@ export default function Reports() {
       console.log('Despesas encontradas:', expensesData?.length);
       console.log('Contas pagas sem vínculo adicionadas:', mappedPaidBills.length);
 
-      setSales(salesData || []);
+      setSales(uniqueSales);
       setExpenses(combinedExpenses);
       
       // Processar dados de vendas por marca
-      if (salesData && salesData.length > 0) {
-        calculateBrandPercentages(salesData);
+      if (uniqueSales.length > 0) {
+        calculateBrandPercentages(uniqueSales);
       } else {
         setBrandSalesData([]);
       }
@@ -246,40 +289,51 @@ export default function Reports() {
     }
   };
 
-const calculateBrandPercentages = (salesData) => {
-    // Mapear todas as marcas e seus valores de venda
-    const brandMap: { [key: string]: number } = {};
+const calculateBrandPercentages = (salesData: Sale[]) => {
+    // Mapear todas as marcas normalizadas e seus valores líquidos proporcionais (considerando descontos)
+    const brandMap: Record<string, { brand: string; amount: number }> = {};
     let totalSaleAmount = 0;
-    
-    // Correção: garantir que estamos acessando corretamente os itens e produtos
-    salesData.forEach(sale => {
-      if (sale.items && Array.isArray(sale.items) && sale.items.length > 0) {
-        sale.items.forEach(item => {
-          if (item && item.product) {
-            const brand = item.product.brand || 'Sem marca';
-            const amount = (item.unit_price * item.quantity) || 0;
-            
-            if (!brandMap[brand]) {
-              brandMap[brand] = 0;
-            }
-            
-            brandMap[brand] += amount;
-            totalSaleAmount += amount;
+
+    salesData.forEach((sale: any) => {
+      const saleTotal = Number(sale.total_amount) || 0;
+      const items = Array.isArray(sale.items) ? sale.items : [];
+      const rawSaleSum = items.reduce((sum: number, item: any) => {
+        const rawAmt = (Number(item?.unit_price) || 0) * (Number(item?.quantity) || 0);
+        return sum + rawAmt;
+      }, 0);
+
+      if (items.length > 0 && rawSaleSum > 0) {
+        items.forEach((item: any) => {
+          const rawItemAmount = (Number(item?.unit_price) || 0) * (Number(item?.quantity) || 0);
+          const itemAmount = (rawItemAmount / rawSaleSum) * saleTotal;
+          const { key, label } = normalizeBrandName(item?.product?.brand);
+
+          if (!brandMap[key]) {
+            brandMap[key] = { brand: label, amount: 0 };
           }
+          brandMap[key].amount += itemAmount;
+          totalSaleAmount += itemAmount;
         });
+      } else if (saleTotal > 0) {
+        const { key, label } = normalizeBrandName(null);
+        if (!brandMap[key]) {
+          brandMap[key] = { brand: label, amount: 0 };
+        }
+        brandMap[key].amount += saleTotal;
+        totalSaleAmount += saleTotal;
       }
     });
-    
+
     // Calcular percentagens
-    const brandStats = Object.keys(brandMap).map(brand => ({
-      brand,
-      amount: brandMap[brand],
-      percentage: totalSaleAmount > 0 ? (brandMap[brand] / totalSaleAmount) * 100 : 0
+    const brandStats = Object.values(brandMap).map((entry) => ({
+      brand: entry.brand,
+      amount: entry.amount,
+      percentage: totalSaleAmount > 0 ? (entry.amount / totalSaleAmount) * 100 : 0,
     }));
-    
+
     // Ordenar por valor de vendas (decrescente)
     brandStats.sort((a, b) => b.amount - a.amount);
-    
+
     setBrandSalesData(brandStats);
   };
 
@@ -329,9 +383,9 @@ const calculateBrandPercentages = (salesData) => {
     // Dados do resumo
     const summaryData = [
       ['Período', `${formatDateInPtBR(startDate)} a ${formatDateInPtBR(endDate)}`],
-      ['Faturamento', `R$ ${summary.revenue.toFixed(2)}`],
-      ['Despesas', `R$ ${summary.expenses.toFixed(2)}`],
-      ['Lucro', `R$ ${summary.profit.toFixed(2)}`],
+      ['Faturamento', formatCurrency(summary.revenue)],
+      ['Despesas', formatCurrency(summary.expenses)],
+      ['Lucro', formatCurrency(summary.profit)],
       ['Número de Vendas', summary.salesCount]
       // Removido: Ticket Médio
     ];
@@ -353,7 +407,7 @@ const calculateBrandPercentages = (salesData) => {
         translatePaymentMethod(sale.payment_method),
         formatTimestamp(sale.created_at),
         sale.created_by || 'Desconhecido',
-        `R$ ${sale.total_amount.toFixed(2)}`
+        formatCurrency(sale.total_amount)
       ]);
     });
     
@@ -382,7 +436,7 @@ const calculateBrandPercentages = (salesData) => {
         expense.description,
         formatDateInPtBR(parseDateWithoutTimezone(expense.date)),
         expense.created_by || 'Desconhecido',
-        `R$ ${expense.amount.toFixed(2)}`
+        formatCurrency(expense.amount)
       ]);
     });
     
@@ -407,8 +461,8 @@ const calculateBrandPercentages = (salesData) => {
     brandSalesData.forEach(item => {
       brandData.push([
         item.brand,
-        `R$ ${item.amount.toFixed(2)}`,
-        `${item.percentage.toFixed(2)}%`
+        formatCurrency(item.amount),
+        formatPercentage(item.percentage)
       ]);
     });
     
@@ -462,9 +516,9 @@ const calculateBrandPercentages = (salesData) => {
         startY: currentY,
         head: [['Métrica', 'Valor']],
         body: [
-          ['Faturamento', `R$ ${summary.revenue.toFixed(2)}`],
-          ['Despesas', `R$ ${summary.expenses.toFixed(2)}`],
-          ['Lucro', `R$ ${summary.profit.toFixed(2)}`],
+          ['Faturamento', formatCurrency(summary.revenue)],
+          ['Despesas', formatCurrency(summary.expenses)],
+          ['Lucro', formatCurrency(summary.profit)],
           ['Número de Vendas', summary.salesCount.toString()]
           // Removido: Ticket Médio
         ],
@@ -482,8 +536,8 @@ const calculateBrandPercentages = (salesData) => {
           head: [['Marca', 'Valor Total', 'Percentagem']],
           body: brandSalesData.map(item => [
             item.brand,
-            `R$ ${item.amount.toFixed(2)}`,
-            `${item.percentage.toFixed(2)}%`
+            formatCurrency(item.amount),
+            formatPercentage(item.percentage)
           ]),
           theme: 'striped',
           headStyles: { fillColor: [233, 30, 99] }
@@ -511,7 +565,7 @@ const calculateBrandPercentages = (salesData) => {
             sale.customer?.name || 'Cliente não identificado',
             translatePaymentMethod(sale.payment_method),
             formatTimestamp(sale.created_at),
-            `R$ ${sale.total_amount.toFixed(2)}`
+            formatCurrency(sale.total_amount)
           ]),
           theme: 'striped',
           headStyles: { fillColor: [233, 30, 99] }
@@ -534,7 +588,7 @@ const calculateBrandPercentages = (salesData) => {
           body: expenses.map(expense => [
             expense.description,
             formatDateInPtBR(parseDateWithoutTimezone(expense.date)),
-            `R$ ${expense.amount.toFixed(2)}`
+            formatCurrency(expense.amount)
           ]),
           theme: 'striped',
           headStyles: { fillColor: [233, 30, 99] }
@@ -664,7 +718,7 @@ const calculateBrandPercentages = (salesData) => {
               </div>
               <h3 className="text-sm font-medium text-gray-500">Faturamento</h3>
               <p className="text-2xl font-bold text-gray-900 mt-1">
-                R$ {summary.revenue.toFixed(2)}
+                {formatCurrency(summary.revenue)}
               </p>
               <p className="text-sm text-gray-500 mt-1">
                 {summary.salesCount} {summary.salesCount === 1 ? 'venda' : 'vendas'}
@@ -679,7 +733,7 @@ const calculateBrandPercentages = (salesData) => {
               </div>
               <h3 className="text-sm font-medium text-gray-500">Despesas</h3>
               <p className="text-2xl font-bold text-gray-900 mt-1">
-                R$ {summary.expenses.toFixed(2)}
+                {formatCurrency(summary.expenses)}
               </p>
               <p className="text-sm text-gray-500 mt-1">
                 {expenses.length} {expenses.length === 1 ? 'despesa' : 'despesas'}
@@ -694,7 +748,7 @@ const calculateBrandPercentages = (salesData) => {
               </div>
               <h3 className="text-sm font-medium text-gray-500">Lucro</h3>
               <p className="text-2xl font-bold text-gray-900 mt-1">
-                R$ {summary.profit.toFixed(2)}
+                {formatCurrency(summary.profit)}
               </p>
             </div>
           </div>
@@ -718,16 +772,16 @@ const calculateBrandPercentages = (salesData) => {
                         </div>
                         <div className="text-right">
                           <span className="text-sm font-semibold inline-block text-gray-900">
-                            {item.percentage.toFixed(2)}%
+                            {formatPercentage(item.percentage)}
                           </span>
                           <span className="text-sm ml-2 text-gray-600">
-                            (R$ {item.amount.toFixed(2)})
+                            ({formatCurrency(item.amount)})
                           </span>
                         </div>
                       </div>
                       <div className="overflow-hidden h-2 mb-4 text-xs flex rounded bg-gray-200">
                         <div 
-                          style={{ width: `${item.percentage}%` }} 
+                          style={{ width: `${Math.min(100, Math.max(0, item.percentage))}%` }} 
                           className="shadow-none flex flex-col text-center whitespace-nowrap text-white justify-center bg-pink-500"
                         ></div>
                       </div>
@@ -765,8 +819,8 @@ const calculateBrandPercentages = (salesData) => {
                       Método: {translatePaymentMethod(sale.payment_method)}
                     </p>
                   </div>
-                  <span className="text-green-600 font-medium ml-4">
-                    R$ {sale.total_amount.toFixed(2)}
+                  <span className="text-green-600 font-medium ml-4 whitespace-nowrap">
+                    {formatCurrency(sale.total_amount)}
                   </span>
                 </div>
               ))
@@ -791,8 +845,8 @@ const calculateBrandPercentages = (salesData) => {
                       {formatDateInPtBR(parseDateWithoutTimezone(expense.date))}
                     </p>
                   </div>
-                  <span className="text-red-600 font-medium ml-4">
-                    R$ {expense.amount.toFixed(2)}
+                  <span className="text-red-600 font-medium ml-4 whitespace-nowrap">
+                    {formatCurrency(expense.amount)}
                   </span>
                 </div>
               ))
@@ -825,7 +879,7 @@ const calculateBrandPercentages = (salesData) => {
                 <div key={stat.seller} className="bg-gray-50 rounded-xl p-4 border border-gray-100">
                   <div className="flex justify-between items-center mb-2">
                     <span className="font-semibold text-gray-900 text-lg">{stat.seller}</span>
-                    <span className="text-pink-600 font-bold text-lg">R$ {stat.total.toFixed(2)}</span>
+                    <span className="text-pink-600 font-bold text-lg">{formatCurrency(stat.total)}</span>
                   </div>
                   <div className="text-sm text-gray-500">
                     {stat.count} {stat.count === 1 ? 'venda realizada' : 'vendas realizadas'}

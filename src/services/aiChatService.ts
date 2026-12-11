@@ -1,5 +1,7 @@
+import { supabase } from '../lib/supabase';
+
 /**
- * Serviço de comunicação com o Gateway de IA (NVIDIA NIM / Termux)
+ * Serviço de comunicação com a Joaninha IA via Supabase Edge Function
  */
 
 export interface ChatMessage {
@@ -10,65 +12,44 @@ export interface ChatMessage {
   tools_used?: string[];
 }
 
-const STORAGE_KEY_SERVER_URL = 'joaninha_ai_server_url';
-export const DEFAULT_AI_SERVER_URL = 'http://localhost:3001';
+const EDGE_FUNCTION_NAME = 'joaninha-ai';
 
-export function getAiServerUrl(): string {
-  if (typeof window === 'undefined') return DEFAULT_AI_SERVER_URL;
-  return (
-    localStorage.getItem(STORAGE_KEY_SERVER_URL) ||
-    import.meta.env.VITE_AI_SERVER_URL ||
-    DEFAULT_AI_SERVER_URL
-  );
-}
-
-export function setAiServerUrl(url: string): void {
-  const clean = url.trim().replace(/\/+$/, '');
-  localStorage.setItem(STORAGE_KEY_SERVER_URL, clean);
-}
-
-export async function checkAiServerHealth(serverUrl?: string): Promise<{
+export async function checkAiServerHealth(): Promise<{
   online: boolean;
-  model?: string;
   error?: string;
 }> {
-  const base = serverUrl || getAiServerUrl();
   try {
-    const res = await fetch(`${base}/health`, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: AbortSignal.timeout(4000)
+    const { data, error } = await supabase.functions.invoke(EDGE_FUNCTION_NAME, {
+      body: { action: 'health' },
     });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    return { online: true, model: data.model };
+
+    if (error) {
+      return { online: false, error: error.message || 'Assistente indisponível' };
+    }
+
+    return { online: data?.status === 'online' };
   } catch (err: any) {
-    return { online: false, error: err.message || 'Servidor inacessível' };
+    return { online: false, error: err?.message || 'Assistente indisponível' };
   }
 }
 
 export async function sendChatMessage(
-  messages: { role: string; content: string }[],
-  accessToken?: string
-): Promise<{ reply: string; tools_used: string[]; model: string }> {
-  const base = getAiServerUrl();
-  const res = await fetch(`${base}/api/chat`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Accept: 'application/json'
-    },
-    body: JSON.stringify({
-      messages,
-      access_token: accessToken || null
-    })
+  messages: { role: string; content: string }[]
+): Promise<{ reply: string; tools_used: string[] }> {
+  const { data, error } = await supabase.functions.invoke(EDGE_FUNCTION_NAME, {
+    body: { messages },
   });
 
-  if (!res.ok) {
-    const errData = await res.json().catch(() => ({}));
-    throw new Error(errData.error || `Erro HTTP ${res.status} ao contatar servidor de IA`);
+  if (error) {
+    throw new Error(error.message || 'Erro ao consultar a assistente.');
   }
 
-  return res.json();
-}
+  if (data?.error) {
+    throw new Error(data.error);
+  }
 
+  return {
+    reply: data?.reply || 'Não consegui gerar uma resposta no momento.',
+    tools_used: Array.isArray(data?.tools_used) ? data.tools_used : [],
+  };
+}

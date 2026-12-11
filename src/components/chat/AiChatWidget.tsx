@@ -4,10 +4,11 @@ import {
   Send,
   Sparkles,
   Trash2,
-  Minimize2,
   CheckCircle2,
   Copy,
-  Check
+  Check,
+  HelpCircle,
+  MessageSquarePlus
 } from 'lucide-react';
 import {
   ChatMessage,
@@ -15,11 +16,19 @@ import {
   checkAiServerHealth
 } from '../../services/aiChatService';
 import { useAuth } from '../../contexts/AuthContext';
+import { supabase } from '../../lib/supabase';
+import { AiBetaNoticeModal } from './AiBetaNoticeModal';
+import { AiFeedbackModal } from './AiFeedbackModal';
+
+const SUPPORT_USER_ID = '8d4b7f44-3737-410a-bda9-b8f69ae11aa8';
+const SUPPORT_USER_EMAIL = 'suporte_dm@gmail.com';
 
 export const AiChatWidget: React.FC = () => {
-  const { session } = useAuth() as any;
+  const { user } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(false);
+  const [showBetaNotice, setShowBetaNotice] = useState(false);
+  const [showFeedbackModal, setShowFeedbackModal] = useState(false);
+  const [unreadFeedbackCount, setUnreadFeedbackCount] = useState(0);
 
   const [isOnline, setIsOnline] = useState<boolean | null>(null);
   const [copiedIndex, setCopiedIndex] = useState<number | null>(null);
@@ -39,22 +48,33 @@ export const AiChatWidget: React.FC = () => {
       {
         role: 'assistant',
         content:
-          'Olá! Sou a **Joaninha IA**, sua assistente da loja.\n\nConsulte estoque, faturamento, despesas ou sugestões de reposição de forma rápida e direta.',
+          'Olá! Sou o **Agente de IA da Joaninha Baby Kids**.\n\nPosso ajudar com consultas de estoque, vendas, financeiro e estratégias de gestão para a loja.',
         created_at: new Date().toISOString()
       }
     ];
   });
 
+  const messagesContainerRef = useRef<HTMLDivElement>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  // Salva histórico de mensagens
+  const scrollToBottom = (instant = false) => {
+    if (instant && messagesContainerRef.current) {
+      messagesContainerRef.current.scrollTop = messagesContainerRef.current.scrollHeight;
+      return;
+    }
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  // Salva histórico de mensagens e rola para a última mensagem
   useEffect(() => {
     localStorage.setItem('joaninha_ai_chat_history', JSON.stringify(messages.slice(-30)));
-    scrollToBottom();
+    if (isOpen) {
+      scrollToBottom(false);
+    }
   }, [messages]);
 
-  // Checa status do servidor
+  // Checa disponibilidade da assistente uma única vez ao montar
   const checkStatus = async () => {
     const res = await checkAiServerHealth();
     setIsOnline(res.online);
@@ -62,19 +82,94 @@ export const AiChatWidget: React.FC = () => {
 
   useEffect(() => {
     checkStatus();
-    const interval = setInterval(checkStatus, 20000);
-    return () => clearInterval(interval);
   }, []);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  // Exibe o aviso de apresentação da fase de testes (30 dias) no primeiro acesso após o login
+  useEffect(() => {
+    if (!user?.id) return;
+    const noticeKey = `joaninha_ai_beta_notice_v1_${user.id}`;
+    if (!localStorage.getItem(noticeKey)) {
+      setShowBetaNotice(true);
+    }
+  }, [user?.id]);
+
+  const handleCloseBetaNotice = () => {
+    if (user?.id) {
+      localStorage.setItem(`joaninha_ai_beta_notice_v1_${user.id}`, 'seen');
+    }
+    setShowBetaNotice(false);
+  };
+
+  // Verifica se há respostas não lidas do desenvolvedor (ou feedbacks pendentes para o suporte)
+  const checkUnreadFeedback = async () => {
+    if (!user?.id) return;
+    const isSupport =
+      user.id === SUPPORT_USER_ID ||
+      user.email?.toLowerCase() === SUPPORT_USER_EMAIL;
+
+    try {
+      if (isSupport) {
+        const { count } = await (supabase as any)
+          .from('ai_feedback')
+          .select('id', { count: 'exact', head: true })
+          .eq('status', 'PENDENTE');
+        setUnreadFeedbackCount(count || 0);
+      } else {
+        const seenKey = `joaninha_ai_feedback_seen_at_${user.id}`;
+        const lastSeen = localStorage.getItem(seenKey);
+        const { data } = await (supabase as any)
+          .from('ai_feedback')
+          .select('id, replied_at, created_at')
+          .not('dev_reply', 'is', null);
+
+        if (!data || data.length === 0) {
+          setUnreadFeedbackCount(0);
+          return;
+        }
+        const unread = data.filter((item: any) => {
+          const ts = item.replied_at || item.created_at;
+          if (!lastSeen) return true;
+          return new Date(ts).getTime() > new Date(lastSeen).getTime();
+        });
+        setUnreadFeedbackCount(unread.length);
+      }
+    } catch {
+      // Silencioso caso a tabela ainda não exista
+    }
   };
 
   useEffect(() => {
-    if (isOpen && !isMinimized) {
-      setTimeout(() => inputRef.current?.focus(), 150);
+    checkUnreadFeedback();
+  }, [user?.id]);
+
+  const handleFeedbackHistoryViewed = () => {
+    if (!user?.id) return;
+    const isSupport =
+      user.id === SUPPORT_USER_ID ||
+      user.email?.toLowerCase() === SUPPORT_USER_EMAIL;
+    if (isSupport) {
+      checkUnreadFeedback();
+    } else {
+      localStorage.setItem(`joaninha_ai_feedback_seen_at_${user.id}`, new Date().toISOString());
+      setUnreadFeedbackCount(0);
     }
-  }, [isOpen, isMinimized]);
+  };
+
+  // Ao abrir o chat, inicia imediatamente nas últimas conversas
+  useEffect(() => {
+    if (isOpen) {
+      if (isOnline === false) {
+        checkStatus();
+      }
+      requestAnimationFrame(() => {
+        scrollToBottom(true);
+      });
+      setTimeout(() => {
+        scrollToBottom(true);
+        inputRef.current?.focus();
+      }, 60);
+    }
+  }, [isOpen]);
 
   const handleSendMessage = async (textToSend?: string) => {
     const query = (textToSend || inputMessage).trim();
@@ -93,8 +188,7 @@ export const AiChatWidget: React.FC = () => {
 
     try {
       const response = await sendChatMessage(
-        newHistory.map((m) => ({ role: m.role, content: m.content })),
-        session?.access_token
+        newHistory.map((m) => ({ role: m.role, content: m.content }))
       );
 
       setMessages((prev) => [
@@ -141,10 +235,10 @@ export const AiChatWidget: React.FC = () => {
   };
 
   const QUICK_PROMPTS = [
-    { label: '📊 Faturamento 2026', text: 'Qual o faturamento e lucro deste ano?' },
-    { label: '📦 Estoque Físico', text: 'Quantas peças físicas temos no estoque agora?' },
+    { label: '📊 Faturamento', text: 'Qual o faturamento e lucro deste ano?' },
+    { label: '📦 Estoque', text: 'Quantas peças físicas temos no estoque agora?' },
     { label: '⚠️ Contas a Vencer', text: 'Quais contas temos para pagar nos próximos 15 dias?' },
-    { label: '👗 O que Repor?', text: 'Quais itens mais vendidos precisam de reposição urgente?' }
+    { label: '👗 Reposição', text: 'Quais itens mais vendidos precisam de reposição urgente?' }
   ];
 
   // Renderizador tipográfico moderno alinhado com o design system do app
@@ -322,7 +416,6 @@ export const AiChatWidget: React.FC = () => {
         <button
           onClick={() => {
             setIsOpen(true);
-            setIsMinimized(false);
           }}
           className="fixed bottom-6 right-6 z-50 flex items-center gap-3 px-3.5 py-2.5 bg-white text-gray-800 rounded-full shadow-lg border border-pink-200 hover:shadow-xl hover:scale-105 active:scale-95 transition-all duration-200 group"
           title="Abrir Joaninha IA"
@@ -344,24 +437,32 @@ export const AiChatWidget: React.FC = () => {
               Joaninha IA
             </span>
             <span className="text-[10px] text-pink-600 block leading-tight">
-              {isOnline ? 'Online' : 'Conectar'}
+              {unreadFeedbackCount > 0
+                ? `${unreadFeedbackCount} ${unreadFeedbackCount === 1 ? 'nova mensagem' : 'novas mensagens'}`
+                : isOnline
+                ? 'Online'
+                : 'Conectar'}
             </span>
           </div>
-          <Sparkles className="w-3.5 h-3.5 text-pink-500 group-hover:rotate-12 transition-transform ml-0.5" />
+          {unreadFeedbackCount > 0 ? (
+            <span className="min-w-[18px] h-[18px] px-1 rounded-full bg-pink-600 text-white text-[10px] font-bold flex items-center justify-center animate-pulse">
+              {unreadFeedbackCount}
+            </span>
+          ) : (
+            <Sparkles className="w-3.5 h-3.5 text-pink-500 group-hover:rotate-12 transition-transform ml-0.5" />
+          )}
         </button>
       )}
 
       {/* Janela de Chat */}
       {isOpen && (
         <div
-          className={`fixed bottom-6 right-6 z-50 w-full sm:w-[460px] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col transition-all duration-200 overflow-hidden ${
-            isMinimized ? 'h-14' : 'h-[600px] max-h-[86vh]'
-          }`}
+          className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50 w-[calc(100vw-2rem)] sm:w-[510px] max-w-[94vw] h-[560px] max-h-[82vh] bg-white rounded-2xl shadow-2xl border border-gray-200 flex flex-col transition-all duration-200 overflow-hidden"
         >
           {/* Header do Chat */}
-          <div className="px-4 py-3 bg-white border-b border-gray-200 flex items-center justify-between shadow-xs">
-            <div className="flex items-center gap-2.5">
-              <div className="relative">
+          <div className="px-4 py-3 bg-white border-b border-gray-200 flex items-center justify-between shadow-xs shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="relative shrink-0">
                 <img
                   src="/logo.jpeg"
                   alt="Logo Joaninha Baby Kids"
@@ -373,30 +474,48 @@ export const AiChatWidget: React.FC = () => {
                   }`}
                 />
               </div>
-              <div>
+              <div className="min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <h3 className="font-bold text-xs text-gray-900 tracking-tight">Joaninha IA</h3>
+                  <h3 className="font-bold text-xs text-gray-900 tracking-tight truncate">
+                    Agente de IA • Joaninha Baby Kids
+                  </h3>
                 </div>
-                <p className="text-[11px] text-gray-500 leading-tight">
-                  {isOnline ? 'Pronta • Respostas rápidas e dados reais' : 'Servidor desconectado'}
+                <p className="text-[11px] text-gray-500 leading-tight truncate">
+                  {isOnline ? 'Online • Dados e gestão da loja' : 'Indisponível no momento'}
                 </p>
               </div>
             </div>
 
             <div className="flex items-center gap-0.5 text-gray-500">
               <button
+                onClick={() => setShowFeedbackModal(true)}
+                className="relative p-1.5 rounded-lg hover:bg-pink-50 hover:text-pink-600 transition-colors"
+                title={
+                  unreadFeedbackCount > 0
+                    ? `${unreadFeedbackCount} mensagem(ns) não lida(s)`
+                    : 'Enviar feedback ao desenvolvedor'
+                }
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                {unreadFeedbackCount > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 min-w-[14px] h-[14px] px-0.5 rounded-full bg-pink-600 text-white text-[9px] font-bold flex items-center justify-center">
+                    {unreadFeedbackCount}
+                  </span>
+                )}
+              </button>
+              <button
+                onClick={() => setShowBetaNotice(true)}
+                className="p-1.5 rounded-lg hover:bg-gray-100 hover:text-gray-900 transition-colors"
+                title="Como funciona e aviso de testes (30 dias)"
+              >
+                <HelpCircle className="w-3.5 h-3.5" />
+              </button>
+              <button
                 onClick={handleClearChat}
                 className="p-1.5 rounded-lg hover:bg-gray-100 hover:text-gray-900 transition-colors"
                 title="Limpar Conversa"
               >
                 <Trash2 className="w-3.5 h-3.5" />
-              </button>
-              <button
-                onClick={() => setIsMinimized(!isMinimized)}
-                className="p-1.5 rounded-lg hover:bg-gray-100 hover:text-gray-900 transition-colors"
-                title={isMinimized ? 'Expandir' : 'Minimizar'}
-              >
-                <Minimize2 className="w-3.5 h-3.5" />
               </button>
               <button
                 onClick={() => setIsOpen(false)}
@@ -408,10 +527,11 @@ export const AiChatWidget: React.FC = () => {
             </div>
           </div>
 
-          {!isMinimized && (
-            <>
-              {/* Lista de Mensagens */}
-              <div className="flex-1 p-3.5 overflow-y-auto space-y-3 bg-[#fafafa]">
+          {/* Lista de Mensagens */}
+              <div
+                ref={messagesContainerRef}
+                className="flex-1 p-3.5 overflow-y-auto space-y-3 bg-[#fafafa]"
+              >
                 {messages.map((msg, index) => {
                   const isUser = msg.role === 'user';
                   return (
@@ -491,14 +611,14 @@ export const AiChatWidget: React.FC = () => {
                 <div ref={messagesEndRef} />
               </div>
 
-              {/* Pílulas de Atalho Rápido */}
-              <div className="px-3 py-1.5 bg-white border-t border-gray-100 flex gap-1.5 overflow-x-auto no-scrollbar">
+              {/* Pílulas de Atalho Rápido (sem scroll horizontal) */}
+              <div className="px-3 py-2 bg-white border-t border-gray-100 flex flex-wrap gap-1.5 shrink-0">
                 {QUICK_PROMPTS.map((p, i) => (
                   <button
                     key={i}
                     onClick={() => handleSendMessage(p.text)}
                     disabled={isLoading}
-                    className="shrink-0 px-2.5 py-1 rounded-lg bg-gray-50 hover:bg-pink-50 text-gray-700 hover:text-pink-700 text-[11px] font-medium border border-gray-200 hover:border-pink-200 transition-all disabled:opacity-50"
+                    className="px-2.5 py-1 rounded-lg bg-gray-50 hover:bg-pink-50 text-gray-700 hover:text-pink-700 text-[11px] font-medium border border-gray-200 hover:border-pink-200 transition-all disabled:opacity-50 whitespace-nowrap"
                   >
                     {p.label}
                   </button>
@@ -531,10 +651,24 @@ export const AiChatWidget: React.FC = () => {
                   <Send className="w-3.5 h-3.5" />
                 </button>
               </form>
-            </>
-          )}
         </div>
       )}
+
+      {/* Aviso de Apresentação (primeiro acesso pós-login — teste 30 dias) */}
+      <AiBetaNoticeModal
+        isOpen={showBetaNotice}
+        onClose={handleCloseBetaNotice}
+        onTryNow={() => setIsOpen(true)}
+        onOpenFeedback={() => setShowFeedbackModal(true)}
+      />
+
+      {/* Canal de Feedback (Operador <-> Desenvolvedor) */}
+      <AiFeedbackModal
+        isOpen={showFeedbackModal}
+        onClose={() => setShowFeedbackModal(false)}
+        defaultTab={unreadFeedbackCount > 0 ? 'history' : undefined}
+        onViewedHistory={handleFeedbackHistoryViewed}
+      />
     </>
   );
 };

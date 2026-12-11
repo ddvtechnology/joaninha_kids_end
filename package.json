@@ -5,10 +5,10 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "ai-server": "node server/index.js",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:prod": "node scripts/test-production.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.49.4",

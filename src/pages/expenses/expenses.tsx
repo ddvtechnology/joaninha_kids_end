@@ -50,6 +50,20 @@ const BILL_STATUS = {
   ATRASADO: { label: 'Atrasado', color: 'bg-red-100 text-red-800' }
 };
 
+const BILL_STATUS_ORDER: Record<string, number> = {
+  ATRASADO: 0,
+  PENDENTE: 1,
+  PAGO: 2
+};
+
+const sortBillsByPriority = (list: any[]) =>
+  [...list].sort((a, b) => {
+    const orderA = BILL_STATUS_ORDER[a.status] ?? 99;
+    const orderB = BILL_STATUS_ORDER[b.status] ?? 99;
+    if (orderA !== orderB) return orderA - orderB;
+    return new Date(a.due_date).getTime() - new Date(b.due_date).getTime();
+  });
+
 // Opções de notificação
 const NOTIFICATION_OPTIONS = [
   { value: 1, label: '1 dia antes' },
@@ -285,15 +299,8 @@ export default function BillsAndExpensesManager() {
         return;
       }
 
-      // Ordenar contas para que pendentes apareçam primeiro, depois por data de vencimento ascendente
-      const sortedBills = (data || []).sort((a, b) => {
-        if (a.status === b.status) {
-          return new Date(a.due_date).getTime() - new Date(b.due_date).getTime();
-        }
-        if (a.status === 'PENDENTE') return -1;
-        if (b.status === 'PENDENTE') return 1;
-        return 0;
-      });
+      // Ordenar contas por prioridade: Atrasado > Pendente > Pago, depois por data de vencimento ascendente
+      const sortedBills = sortBillsByPriority(data || []);
       setBills(sortedBills);
       // CORREÇÃO: Atualizar notificações aqui também garante que estão sempre sincronizadas
       updateNotifications(sortedBills);
@@ -318,9 +325,11 @@ export default function BillsAndExpensesManager() {
         return;
       }
 
-      // Atualizar localmente
-      setBills(prev => prev.map(bill =>
-        ids.includes(bill.id) ? { ...bill, status: 'ATRASADO' } : bill
+      // Atualizar localmente mantendo a ordem Atrasado > Pendente > Pago
+      setBills(prev => sortBillsByPriority(
+        prev.map(bill =>
+          ids.includes(bill.id) ? { ...bill, status: 'ATRASADO' } : bill
+        )
       ));
     } catch (err) {
       console.error('Erro na operação:', err);
@@ -622,9 +631,10 @@ export default function BillsAndExpensesManager() {
         return b;
       });
 
-      setBills(updatedBills);
+      const sortedUpdatedBills = sortBillsByPriority(updatedBills);
+      setBills(sortedUpdatedBills);
       // CORREÇÃO: Atualizar notificações após mudança de status
-      updateNotifications(updatedBills);
+      updateNotifications(sortedUpdatedBills);
 
       // Ainda fazemos o fetch para garantir consistência com o banco
       fetchBills();
